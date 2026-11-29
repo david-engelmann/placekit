@@ -1824,31 +1824,37 @@ class _LoopPump:
             self.step = 0
             return
         delivered = False
-        for token, (handle, future_ref) in list(self.pending.items()):
-            future = future_ref()
-            if future is None:
+        # The re-arm sits in the finally, so a raise escaping the
+        # delivery loop cannot starve the calls still pending on
+        # this loop. The raise itself still propagates to the
+        # loop's exception handler, exactly as before.
+        try:
+            for token, (handle, future_ref) in list(self.pending.items()):
+                future = future_ref()
+                if future is None:
+                    self.pending.pop(token, None)
+                    handle.abort()
+                    continue
+                if future.done():
+                    self.pending.pop(token, None)
+                    continue
+                if not handle.is_done():
+                    continue
                 self.pending.pop(token, None)
-                handle.abort()
-                continue
-            if future.done():
-                self.pending.pop(token, None)
-                continue
-            if not handle.is_done():
-                continue
-            self.pending.pop(token, None)
-            delivered = True
-            try:
-                value = handle.take_result()
-            except BaseException as exc:
-                future.set_exception(exc)
-            else:
-                future.set_result(value)
-        if delivered:
-            self.step = 0
-        if self.pending and not loop.is_closed():
-            delay = _PUMP_DELAYS[min(self.step, len(_PUMP_DELAYS) - 1)]
-            self.step += 1
-            self.timer = weakref.ref(loop.call_later(delay, self._poll))
+                delivered = True
+                try:
+                    value = handle.take_result()
+                except BaseException as exc:
+                    future.set_exception(exc)
+                else:
+                    future.set_result(value)
+        finally:
+            if delivered:
+                self.step = 0
+            if self.pending and not loop.is_closed():
+                delay = _PUMP_DELAYS[min(self.step, len(_PUMP_DELAYS) - 1)]
+                self.step += 1
+                self.timer = weakref.ref(loop.call_later(delay, self._poll))
 
 
 _PUMPS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopPump] = (
