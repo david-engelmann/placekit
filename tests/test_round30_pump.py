@@ -41,8 +41,12 @@ class _FakeHandle:
         self.aborted = True
 
 
-async def _pump_round() -> Any:
+async def _pump_round(
+    seen: list[weakref.ReferenceType[asyncio.AbstractEventLoop]] | None = None,
+) -> Any:
     loop = asyncio.get_running_loop()
+    if seen is not None:
+        seen.append(weakref.ref(loop))
     future: asyncio.Future[Any] = loop.create_future()
     handle = _FakeHandle(done=True, value=("typed", "body", 200))
     _pump_for(loop).add(handle, future)
@@ -50,9 +54,9 @@ async def _pump_round() -> Any:
 
 
 def test_registry_releases_a_dead_loop() -> None:
-    baseline = len(_PUMPS)
     loop = asyncio.new_event_loop()
     pump = _pump_for(loop)
+    assert loop in _PUMPS
     future: asyncio.Future[Any] = loop.create_future()
     pump.add(_FakeHandle(done=True, value=1), future)
     assert loop.run_until_complete(_await(future)) == 1
@@ -61,16 +65,27 @@ def test_registry_releases_a_dead_loop() -> None:
     ref = weakref.ref(loop)
     del loop, future, pump
     gc.collect()
+    # The release is asserted on this test's own loop, never on the
+    # registry's size. The registry is shared by every test in the
+    # worker, and a foreign entry dying during the collection above
+    # moves the count without anything leaking, which is how this
+    # test used to fail under load with its own loop correctly dead.
+    # A weak key dictionary removes the entry in the moment its key
+    # dies, so the loop's death is the release.
     assert ref() is None
-    assert len(_PUMPS) == baseline
 
 
 def test_repeated_asyncio_run_rounds_leave_no_entries() -> None:
-    baseline = len(_PUMPS)
+    seen: list[weakref.ReferenceType[asyncio.AbstractEventLoop]] = []
     for _ in range(25):
-        assert asyncio.run(_pump_round()) == ("typed", "body", 200)
+        assert asyncio.run(_pump_round(seen)) == ("typed", "body", 200)
     gc.collect()
-    assert len(_PUMPS) == baseline
+    # Each round's loop is asserted dead on its own weak reference,
+    # for the reason the dead loop test above gives. A pump that
+    # held its loop strongly, the Round 30 defect these pins were
+    # written against, would keep all twenty five alive.
+    assert len(seen) == 25
+    assert all(ref() is None for ref in seen)
 
 
 def test_cancellation_removes_the_entry_and_aborts() -> None:
