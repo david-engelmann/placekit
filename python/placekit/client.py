@@ -1791,7 +1791,7 @@ class _LoopPump:
         self.pending: dict[
             object, tuple[Any, weakref.ReferenceType[asyncio.Future[Any]]]
         ] = {}
-        self.timer: Optional[weakref.ReferenceType[asyncio.TimerHandle]] = None
+        self.timer: Optional[weakref.ReferenceType[asyncio.Handle]] = None
         self.step = 0
 
     def add(self, handle: Any, future: asyncio.Future[Any]) -> None:
