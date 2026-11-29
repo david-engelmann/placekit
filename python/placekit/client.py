@@ -1771,6 +1771,15 @@ class _LoopPump:
     A poll only ever runs on its own loop and registration only
     happens from a coroutine running on one, so the reference is
     alive at every real use. The chain simply stops if it is not.
+
+    The same discipline covers what the pump holds while a call
+    is in flight. A pending future is held by weak reference,
+    because a future holds its loop strongly and a strong entry
+    here would keep the key alive for as long as the call ran,
+    and the poll timer is held the same way, because a timer
+    handle holds its loop too. A poll that finds its future gone
+    drops the entry and aborts the call, as a cancellation does,
+    so an abandoned call keeps neither its loop nor itself alive.
     """
 
     __slots__ = ("loop_ref", "pending", "timer", "step")
@@ -1779,13 +1788,15 @@ class _LoopPump:
         self.loop_ref: weakref.ReferenceType[asyncio.AbstractEventLoop] = (
             weakref.ref(loop)
         )
-        self.pending: dict[object, tuple[Any, asyncio.Future[Any]]] = {}
-        self.timer: Optional[asyncio.TimerHandle] = None
+        self.pending: dict[
+            object, tuple[Any, weakref.ReferenceType[asyncio.Future[Any]]]
+        ] = {}
+        self.timer: Optional[weakref.ReferenceType[asyncio.TimerHandle]] = None
         self.step = 0
 
     def add(self, handle: Any, future: asyncio.Future[Any]) -> None:
         token = object()
-        self.pending[token] = (handle, future)
+        self.pending[token] = (handle, weakref.ref(future))
 
         def settled(done: asyncio.Future[Any], _token: object = token) -> None:
             self.pending.pop(_token, None)
@@ -1799,8 +1810,9 @@ class _LoopPump:
         loop = self.loop_ref()
         if loop is None:
             return
-        if self.timer is None and self.pending and not loop.is_closed():
-            self.timer = loop.call_soon(self._poll)
+        disarmed = self.timer is None or self.timer() is None
+        if disarmed and self.pending and not loop.is_closed():
+            self.timer = weakref.ref(loop.call_soon(self._poll))
 
     def _poll(self) -> None:
         self.timer = None
@@ -1812,7 +1824,12 @@ class _LoopPump:
             self.step = 0
             return
         delivered = False
-        for token, (handle, future) in list(self.pending.items()):
+        for token, (handle, future_ref) in list(self.pending.items()):
+            future = future_ref()
+            if future is None:
+                self.pending.pop(token, None)
+                handle.abort()
+                continue
             if future.done():
                 self.pending.pop(token, None)
                 continue
@@ -1831,7 +1848,7 @@ class _LoopPump:
         if self.pending and not loop.is_closed():
             delay = _PUMP_DELAYS[min(self.step, len(_PUMP_DELAYS) - 1)]
             self.step += 1
-            self.timer = loop.call_later(delay, self._poll)
+            self.timer = weakref.ref(loop.call_later(delay, self._poll))
 
 
 _PUMPS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _LoopPump] = (

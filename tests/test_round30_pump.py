@@ -136,5 +136,38 @@ def test_pump_stays_quiet_once_its_loop_is_gone() -> None:
     assert pump.timer is None
 
 
+def test_registry_releases_a_loop_abandoned_mid_call() -> None:
+    loop = asyncio.new_event_loop()
+    pump = _pump_for(loop)
+    assert loop in _PUMPS
+    future: asyncio.Future[Any] = loop.create_future()
+    pump.add(_FakeHandle(done=False), future)
+    assert len(pump.pending) == 1
+    ref = weakref.ref(loop)
+    del loop, future, pump
+    gc.collect()
+    # The call never settles, so nothing drains the entry. The
+    # release has to come from the pump holding nothing strongly
+    # that reaches the loop, not from the entry being emptied.
+    assert ref() is None
+
+
+def test_poll_aborts_a_call_whose_future_was_dropped() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        pump = _pump_for(loop)
+        handle = _FakeHandle(done=False)
+        future: asyncio.Future[Any] = loop.create_future()
+        pump.add(handle, future)
+        assert len(pump.pending) == 1
+        del future
+        gc.collect()
+        loop.run_until_complete(asyncio.sleep(0.05))
+        assert pump.pending == {}
+        assert handle.aborted
+    finally:
+        loop.close()
+
+
 async def _await(future: asyncio.Future[Any]) -> Any:
     return await future
