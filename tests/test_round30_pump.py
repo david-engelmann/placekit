@@ -169,5 +169,35 @@ def test_poll_aborts_a_call_whose_future_was_dropped() -> None:
         loop.close()
 
 
+class _RaisingAbortHandle(_FakeHandle):
+    """A handle whose abort raises, the A50-124 starvation shape."""
+
+    def abort(self) -> None:
+        raise RuntimeError("abort failed")
+
+
+def test_poll_rearm_survives_a_raising_abort() -> None:
+    loop = asyncio.new_event_loop()
+    try:
+        captured: list[dict[str, Any]] = []
+        loop.set_exception_handler(lambda _loop, ctx: captured.append(ctx))
+        pump = _pump_for(loop)
+        raising = _RaisingAbortHandle(done=False)
+        dropped: asyncio.Future[Any] = loop.create_future()
+        pump.add(raising, dropped)
+        del dropped
+        sibling = _FakeHandle(done=True, value=7)
+        future: asyncio.Future[Any] = loop.create_future()
+        pump.add(sibling, future)
+        gc.collect()
+        loop.run_until_complete(asyncio.sleep(0.05))
+        assert pump.pending == {}
+        assert future.done() and future.result() == 7
+        assert len(captured) == 1
+        assert isinstance(captured[0]["exception"], RuntimeError)
+    finally:
+        loop.close()
+
+
 async def _await(future: asyncio.Future[Any]) -> Any:
     return await future
