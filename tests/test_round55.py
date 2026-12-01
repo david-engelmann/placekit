@@ -120,15 +120,18 @@ def test_binding_verdict_over_hand_traces():
     # (payload_depth_empty_trace_stays_within_limit and its
     # companions) carry the same cases on the other side.
     verdict = _placekit.models_payload_depth_within_limit
+    # Each event packs as (depth << 1) | kind, kind 0 for a mapping
+    # and 1 for a sequence, so a mapping at depth 1 is 2, a sequence
+    # at depth 2 is 5, and a mapping at the limit depth is 256.
     assert verdict([]) is True
-    assert verdict([(0, 1)]) is True
-    assert verdict([(0, 1), (1, 2), (0, 3)]) is True
-    assert verdict([(0, _MAX_PAYLOAD_DEPTH)]) is True
-    assert verdict([(1, _MAX_PAYLOAD_DEPTH)]) is True
-    assert verdict([(0, _MAX_PAYLOAD_DEPTH + 1)]) is False
-    assert verdict([(1, _MAX_PAYLOAD_DEPTH + 1)]) is False
+    assert verdict([2]) is True
+    assert verdict([2, 5, 6]) is True
+    assert verdict([_MAX_PAYLOAD_DEPTH << 1]) is True
+    assert verdict([(_MAX_PAYLOAD_DEPTH << 1) | 1]) is True
+    assert verdict([(_MAX_PAYLOAD_DEPTH + 1) << 1]) is False
+    assert verdict([((_MAX_PAYLOAD_DEPTH + 1) << 1) | 1]) is False
     # The verdict reads every event, not the final one.
-    assert verdict([(0, 1), (0, _MAX_PAYLOAD_DEPTH + 1), (1, 2)]) is False
+    assert verdict([2, (_MAX_PAYLOAD_DEPTH + 1) << 1, 5]) is False
 
 
 def test_walk_trace_over_a_mixed_tree_is_the_literal_sequence(monkeypatch):
@@ -159,25 +162,12 @@ def test_walk_trace_over_a_mixed_tree_is_the_literal_sequence(monkeypatch):
         "z": {"deep": {"deeper": []}},
     }
     _validate_payload(payload, "Place")
+    # Each event packs as (depth << 1) | kind, so the sequence
+    # below is the mapping at depth 1, the mapping at depth 2,
+    # the mapping at depth 3, the sequence at depth 4, and so on
+    # in the walk's visit order.
     assert captured == [
-        [
-            (0, 1),
-            (0, 2),
-            (0, 3),
-            (1, 4),
-            (1, 2),
-            (1, 3),
-            (1, 4),
-            (0, 3),
-            (1, 4),
-            (0, 2),
-            (1, 3),
-            (1, 2),
-            (1, 3),
-            (0, 3),
-            (0, 4),
-            (0, 5),
-        ]
+        [2, 4, 6, 9, 5, 7, 9, 6, 9, 4, 7, 5, 7, 6, 8, 10]
     ]
 
 
