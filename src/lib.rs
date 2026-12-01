@@ -804,9 +804,10 @@ fn mask_sorted_order(keys: Vec<(u8, Vec<u8>)>) -> Vec<usize> {
 /// Whether the trace of one payload walk stays within the depth
 /// limit. The Python layer walks the payload itself, through the
 /// caller container protocols, and sends one event per container
-/// visit as a kind tag and a depth. Only the verdict crosses, and
-/// the trace is capped at the first visit past the limit, so no
-/// container past that visit was touched (Round 55).
+/// visit as a single integer packing a kind tag and a depth. Only
+/// the verdict crosses, and the trace is capped at the first
+/// visit past the limit, so no container past that visit was
+/// touched (Round 55).
 #[pyfunction]
 fn models_payload_depth_within_limit(trace: Vec<u64>) -> bool {
     placekit_core::models::payload_depth_within_limit(&trace)
