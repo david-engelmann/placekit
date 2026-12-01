@@ -808,7 +808,7 @@ fn mask_sorted_order(keys: Vec<(u8, Vec<u8>)>) -> Vec<usize> {
 /// the trace is capped at the first visit past the limit, so no
 /// container past that visit was touched (Round 55).
 #[pyfunction]
-fn models_payload_depth_within_limit(trace: Vec<(u8, u32)>) -> bool {
+fn models_payload_depth_within_limit(trace: Vec<u64>) -> bool {
     placekit_core::models::payload_depth_within_limit(&trace)
 }
 

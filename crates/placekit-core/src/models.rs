@@ -73,13 +73,17 @@ pub const MAX_PAYLOAD_DEPTH: u32 = 128;
 ///
 /// The Python layer walks a caller payload itself, reading through
 /// the caller container protocols, and records one trace event per
-/// container visit as a kind tag and a depth. Tag 0 is a mapping and
-/// tag 1 is a list or tuple. The verdict reads the depths alone,
-/// because the walk and its reads are Python behavior the trace only
-/// reports. The trace stops at the first visit past the limit, so a
-/// breach is decided by that event and nothing past it was read.
-pub fn payload_depth_within_limit(trace: &[(u8, u32)]) -> bool {
-    trace.iter().all(|event| event.1 <= MAX_PAYLOAD_DEPTH)
+/// container visit, packed into a single integer: the depth in the
+/// bits above the lowest, and a kind tag in the lowest bit. Tag 0
+/// is a mapping and tag 1 is a list or tuple. The verdict reads the
+/// depths alone, because the walk and its reads are Python behavior
+/// the trace only reports. The trace stops at the first visit past
+/// the limit, so a breach is decided by that event and nothing past
+/// it was read.
+pub fn payload_depth_within_limit(trace: &[u64]) -> bool {
+    trace
+        .iter()
+        .all(|event| (event >> 1) <= u64::from(MAX_PAYLOAD_DEPTH))
 }
 
 // ---------------------------------------------------------------------------
@@ -2250,8 +2254,10 @@ mod tests {
     fn payload_depth_shallow_trace_stays_within_limit() {
         // Mirrors the shallow trace arm of the Python pin
         // test_binding_verdict_over_hand_traces in
-        // tests/test_round55.py.
-        let trace: Vec<(u8, u32)> = vec![(0, 1), (1, 2), (0, 2), (1, 3)];
+        // tests/test_round55.py. Events pack as (depth << 1) | tag,
+        // so these are a mapping at depth 1, a sequence at depth 2,
+        // a mapping at depth 2, and a sequence at depth 3.
+        let trace: Vec<u64> = vec![2, 5, 4, 7];
         assert!(payload_depth_within_limit(&trace));
     }
 
@@ -2260,9 +2266,13 @@ mod tests {
         // Mirrors the at the limit arm of the Python pin
         // test_binding_verdict_over_hand_traces in
         // tests/test_round55.py, for both kind tags.
-        let at: Vec<(u8, u32)> = (1..=MAX_PAYLOAD_DEPTH).map(|depth| (0, depth)).collect();
+        let at: Vec<u64> = (1..=MAX_PAYLOAD_DEPTH)
+            .map(|depth| u64::from(depth) << 1)
+            .collect();
         assert!(payload_depth_within_limit(&at));
-        let at: Vec<(u8, u32)> = (1..=MAX_PAYLOAD_DEPTH).map(|depth| (1, depth)).collect();
+        let at: Vec<u64> = (1..=MAX_PAYLOAD_DEPTH)
+            .map(|depth| (u64::from(depth) << 1) | 1)
+            .collect();
         assert!(payload_depth_within_limit(&at));
     }
 
@@ -2271,8 +2281,8 @@ mod tests {
         // Mirrors the past the limit arm of the Python pin
         // test_binding_verdict_over_hand_traces in
         // tests/test_round55.py.
-        let past: Vec<(u8, u32)> = (1..=(MAX_PAYLOAD_DEPTH + 1))
-            .map(|depth| (0, depth))
+        let past: Vec<u64> = (1..=(MAX_PAYLOAD_DEPTH + 1))
+            .map(|depth| u64::from(depth) << 1)
             .collect();
         assert!(!payload_depth_within_limit(&past));
     }
@@ -2285,9 +2295,9 @@ mod tests {
         // reads every event arm of the Python pin
         // test_binding_verdict_over_hand_traces in
         // tests/test_round55.py.
-        let trace: Vec<(u8, u32)> = vec![(0, 1), (0, MAX_PAYLOAD_DEPTH + 1), (1, 2)];
+        let trace: Vec<u64> = vec![2, (u64::from(MAX_PAYLOAD_DEPTH + 1) << 1), 5];
         assert!(!payload_depth_within_limit(&trace));
-        let trace: Vec<(u8, u32)> = vec![(0, MAX_PAYLOAD_DEPTH + 1)];
+        let trace: Vec<u64> = vec![u64::from(MAX_PAYLOAD_DEPTH + 1) << 1];
         assert!(!payload_depth_within_limit(&trace));
     }
 
