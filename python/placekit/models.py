@@ -546,7 +546,11 @@ _MAX_PAYLOAD_DEPTH = 128
 
 # The kind tags of one payload walk trace event, in the shape the
 # core depth verdict reads (Round 55). A mapping visit carries
-# tag 0 and a list or tuple visit carries tag 1.
+# tag 0 and a list or tuple visit carries tag 1. Each event is
+# packed into one integer for the crossing, the depth shifted
+# left one bit and the tag in the lowest bit, so the trace the
+# core reads is a list of integers and the verdict over the
+# packed form is the verdict over the pairs it replaces.
 _TRACE_KIND_MAPPING = 0
 _TRACE_KIND_SEQUENCE = 1
 
@@ -614,7 +618,8 @@ def _validate_payload(data: Any, model: str) -> None:
     own container protocols in the order it always has. The depth
     verdict is decided in the Rust core over a trace of the walk,
     one event per container visit carrying its kind and its
-    depth, and the trace stops at the first visit past the
+    depth packed into a single integer, and the trace stops at
+    the first visit past the
     limit, so no container past that visit is read (Round 55).
 
     Inside one rooted decode (see ``_rooted_decode``) a nested
@@ -641,7 +646,7 @@ def _validate_payload(data: Any, model: str) -> None:
         )
     if _decode_depth.get() > 1 and _decode_plain.get():
         return
-    trace: list[tuple[int, int]] = []
+    trace: list[int] = []
     plain = True
     try:
         stack = [(data, 1)]
@@ -650,7 +655,7 @@ def _validate_payload(data: Any, model: str) -> None:
             if isinstance(node, dict):
                 if type(node) is not dict:
                     plain = False
-                trace.append((_TRACE_KIND_MAPPING, depth))
+                trace.append((depth << 1) | _TRACE_KIND_MAPPING)
                 if depth > _MAX_PAYLOAD_DEPTH:
                     break
                 for child in node.values():
@@ -658,7 +663,7 @@ def _validate_payload(data: Any, model: str) -> None:
             elif isinstance(node, (list, tuple)):
                 if type(node) is not list and type(node) is not tuple:
                     plain = False
-                trace.append((_TRACE_KIND_SEQUENCE, depth))
+                trace.append((depth << 1) | _TRACE_KIND_SEQUENCE)
                 if depth > _MAX_PAYLOAD_DEPTH:
                     break
                 for child in node:
