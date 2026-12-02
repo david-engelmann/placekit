@@ -128,6 +128,14 @@ from placekit import _placekit
 
 RECORDED = Path(__file__).parent / "fixtures" / "recorded"
 
+# The digit limit tests below size their bodies from the
+# interpreter's own print limit. That API arrived in Python
+# 3.10.7 and the project floor is 3.10, so the tests that
+# need it skip where it is absent, the same guard
+# test_adversarial.py carries, and the module level digit
+# counts below stand at zero there and are never read.
+_HAS_PRINT_LIMIT = hasattr(sys, "get_int_max_str_digits")
+
 
 # -- the comparator -------------------------------------------------------
 
@@ -396,6 +404,10 @@ def test_number_body_routes_agree(
     assert_same_result(subject_tuple, oracle_tuple)
 
 
+@pytest.mark.skipif(
+    not _HAS_PRINT_LIMIT,
+    reason="the print limit API arrived in Python 3.10.7",
+)
 def test_past_digit_limit_integer_refused_by_both_routes(
     oracle_native, subject_native, raw_response
 ):
@@ -1054,10 +1066,14 @@ def test_number_envelope_refused_by_both_routes(
 # one the caller sees. Both digit assignments are pinned, so
 # the selection cannot pass by digit size.
 
-_DUAL_SMALL = sys.get_int_max_str_digits() + 700
-_DUAL_LARGE = sys.get_int_max_str_digits() + 1700
+_DUAL_SMALL = sys.get_int_max_str_digits() + 700 if _HAS_PRINT_LIMIT else 0
+_DUAL_LARGE = sys.get_int_max_str_digits() + 1700 if _HAS_PRINT_LIMIT else 0
 
 
+@pytest.mark.skipif(
+    not _HAS_PRINT_LIMIT,
+    reason="the print limit API arrived in Python 3.10.7",
+)
 @pytest.mark.parametrize(
     "envelope_digits,place_digits,expected_digits",
     [
@@ -1090,6 +1106,10 @@ def test_dual_refusal_selects_the_sorted_first(
     )
 
 
+@pytest.mark.skipif(
+    not _HAS_PRINT_LIMIT,
+    reason="the print limit API arrived in Python 3.10.7",
+)
 def test_dual_refusal_selects_the_sorted_first_at_details(
     subject_native, raw_response
 ):
