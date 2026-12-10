@@ -33,7 +33,10 @@ jobs:
         with:
           tool: mdbook,wasm-pack
       - name: Build mdBook handbook
-        run: mdbook build
+        run: |
+          mdbook build
+          mkdir -p book/book/media
+          cp -r docs/media/* book/book/media/
       - name: Build WASM playground bundle
         run: |
           wasm-pack build crates/placekit-wasm --target web --release --out-dir ../../web/playground/pkg

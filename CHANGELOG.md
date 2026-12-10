@@ -4,6 +4,15 @@ All notable changes to placekit are recorded here. The format follows Keep a Cha
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-10
+
+### Changed
+
+- Converted relative image and documentation links in `README.md` to absolute GitHub URLs so the storefront lockup, terminal demo GIF, diagrams, and documentation links render properly on PyPI and crates.io.
+- Updated `crates/placekit-core/Cargo.toml` homepage URL to the published mdBook Handbook (`https://david-engelmann.github.io/placekit/`).
+- Updated `docs/endpoints.md` opening-hours snippet to pass `fields=FieldMask.details_enterprise()` and updated `docs/README.md` to document all eight client methods alongside `STABILITY.md`, `ROADMAP.md`, and the online Handbook/Playground.
+- Enriched the mdBook Handbook chapters (`book/src/*`) with inline diagrams, preset tables, pytest fixture examples, country address rules, and bundled `docs/media/*` assets in `.github/workflows/pages.yml`.
+
 ## [1.0.0] - 2026-12-10
 
 ### Added
