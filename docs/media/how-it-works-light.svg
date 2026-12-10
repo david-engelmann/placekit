@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1060 310" width="1060" height="310" role="img" aria-label="placekit architecture">
+  <rect width="1060" height="310" rx="16" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="530" y="38" text-anchor="middle" fill="#0f172a" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="18" font-weight="700">Architecture: One Rust Core Beneath Sync, Async &amp; WASM</text>
+
+  <rect x="28" y="64" width="215" height="214" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="28" y="64" width="215" height="36" rx="12" fill="#f1f5f9"/>
+  <rect x="28" y="88" width="215" height="12" fill="#f1f5f9"/>
+  <text x="135" y="88" text-anchor="middle" fill="#0f172a" font-family="'Inter', sans-serif" font-size="13" font-weight="700">1. Python Surface</text>
+  <text x="44" y="128" fill="#0284c7" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">Client / AsyncClient</text>
+  <text x="44" y="156" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">FieldMask + presets</text>
+  <text x="44" y="184" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">on_request / RetryPolicy</text>
+  <text x="44" y="212" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">placekit.testing</text>
+  <text x="44" y="240" fill="#059669" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">Place.to_legacy_details()</text>
+  <text x="44" y="264" fill="#64748b" font-family="'Inter', sans-serif" font-size="11">Zero Python runtime deps</text>
+
+  <path d="M248 171 L276 171" stroke="#0284c7" stroke-width="2.5" stroke-linecap="round"/>
+  <polygon points="274,165 285,171 274,177" fill="#0284c7"/>
+
+  <rect x="288" y="64" width="215" height="214" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="288" y="64" width="215" height="36" rx="12" fill="#f1f5f9"/>
+  <rect x="288" y="88" width="215" height="12" fill="#f1f5f9"/>
+  <text x="395" y="88" text-anchor="middle" fill="#0f172a" font-family="'Inter', sans-serif" font-size="13" font-weight="700">2. PyO3 abi3 Boundary</text>
+  <text x="304" y="128" fill="#059669" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">GIL released on I/O</text>
+  <text x="304" y="156" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">allow_in_event_loop</text>
+  <text x="304" y="184" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">abi3 Python >= 3.10</text>
+  <text x="304" y="212" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">Weak-ref LoopPump</text>
+  <text x="304" y="240" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">place_photos_batch</text>
+  <text x="304" y="264" fill="#64748b" font-family="'Inter', sans-serif" font-size="11">Single shared Tokio runtime</text>
+
+  <path d="M508 171 L536 171" stroke="#059669" stroke-width="2.5" stroke-linecap="round"/>
+  <polygon points="534,165 545,171 534,177" fill="#059669"/>
+
+  <rect x="548" y="64" width="225" height="214" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="1.6"/>
+  <rect x="548" y="64" width="225" height="36" rx="12" fill="#d1fae5"/>
+  <rect x="548" y="88" width="225" height="12" fill="#d1fae5"/>
+  <text x="660" y="88" text-anchor="middle" fill="#064e3b" font-family="'Inter', sans-serif" font-size="13" font-weight="700">3. placekit-core (Rust)</text>
+  <text x="564" y="128" fill="#047857" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">reqwest + rustls TLS</text>
+  <text x="564" y="156" fill="#065f46" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">IDs-Only defaults</text>
+  <text x="564" y="184" fill="#065f46" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">SKU mask_tier classifier</text>
+  <text x="564" y="212" fill="#065f46" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">Country address rules</text>
+  <text x="564" y="240" fill="#065f46" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">SSRF / key redaction</text>
+  <text x="564" y="264" fill="#059669" font-family="'Inter', sans-serif" font-size="11">Also compiles to WASM (no http)</text>
+
+  <path d="M778 171 L806 171" stroke="#0284c7" stroke-width="2.5" stroke-linecap="round"/>
+  <polygon points="804,165 815,171 804,177" fill="#0284c7"/>
+
+  <rect x="818" y="64" width="214" height="214" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+  <rect x="818" y="64" width="214" height="36" rx="12" fill="#f1f5f9"/>
+  <rect x="818" y="88" width="214" height="12" fill="#f1f5f9"/>
+  <text x="925" y="88" text-anchor="middle" fill="#0f172a" font-family="'Inter', sans-serif" font-size="13" font-weight="700">4. Places API (New)</text>
+  <text x="834" y="128" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">/v1/places:searchText</text>
+  <text x="834" y="156" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">/v1/places:searchNearby</text>
+  <text x="834" y="184" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">/v1/places/{id}</text>
+  <text x="834" y="212" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">/v1/places:autocomplete</text>
+  <text x="834" y="240" fill="#334155" font-family="'JetBrains Mono', ui-monospace, monospace" font-size="12">/v1/{photo}/media</text>
+  <text x="834" y="264" fill="#64748b" font-family="'Inter', sans-serif" font-size="11">HTTPS / HTTP2 multiplexed</text>
+</svg>

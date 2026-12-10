@@ -4,6 +4,8 @@
 //! bindings translate these into a matching Python exception hierarchy using
 //! [`Error::kind`].
 
+#![cfg_attr(not(feature = "http"), allow(dead_code))]
+
 /// The field set every API error variant carries, shared so the
 /// five variants cannot drift apart. The set was written out
 /// five times before this struct existed (audit A50-063), and
@@ -341,11 +343,19 @@ impl Error {
     fn is_timeout(&self) -> bool {
         match self {
             Error::Network { detail, source } => {
-                detail.starts_with("timeout")
-                    || source
-                        .as_deref()
-                        .and_then(|s| s.downcast_ref::<reqwest::Error>())
-                        .is_some_and(|e| e.is_timeout())
+                if detail.starts_with("timeout") {
+                    return true;
+                }
+                #[cfg(feature = "http")]
+                if source
+                    .as_deref()
+                    .and_then(|s| s.downcast_ref::<reqwest::Error>())
+                    .is_some_and(|e| e.is_timeout())
+                {
+                    return true;
+                }
+                let _ = source;
+                false
             }
             _ => false,
         }
@@ -767,6 +777,7 @@ impl Error {
         Some(Self::from_envelope_parts(status, body, None, Some(parts)))
     }
 
+    #[cfg(feature = "http")]
     pub(crate) fn network(err: reqwest::Error) -> Error {
         // Prefix the detail with a stable class token so callers can
         // branch on the transport cause without matching reqwest prose;
@@ -787,6 +798,7 @@ impl Error {
     /// source that would render the same URL to anyone printing the
     /// chain. The class token and the HTTP status, when the failure
     /// carried one, are the diagnostics that remain.
+    #[cfg(feature = "http")]
     pub(crate) fn network_redacted(err: reqwest::Error) -> Error {
         let class = transport_class(&err);
         let detail = match err.status() {
@@ -858,6 +870,7 @@ fn google_status_segment(google_status: &str) -> String {
 /// Crate-visible so the body readers can build the redacted form
 /// of a read failure on the photo path from the same token
 /// (audit A50-098).
+#[cfg(feature = "http")]
 pub(crate) fn transport_class(err: &reqwest::Error) -> &'static str {
     if err.is_timeout() {
         "timeout"
@@ -881,8 +894,10 @@ pub(crate) fn transport_class(err: &reqwest::Error) -> &'static str {
 // A50-217), so no block needs an unused import allow and
 // a name that loses its last reader is flagged in the
 // build that reads it.
+#[cfg(feature = "http")]
+pub(crate) use crate::envelope::preflight_trip;
 pub(crate) use crate::envelope::{
-    non_envelope_message, parse_envelope, parse_envelope_head, preflight_trip, EnvelopeParts,
+    non_envelope_message, parse_envelope, parse_envelope_head, EnvelopeParts,
     ENVELOPE_TEXT_CAP_CHARS,
 };
 #[cfg(test)]

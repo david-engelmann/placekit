@@ -7,6 +7,8 @@
 //! system that consumes its readings and the scanner that
 //! produces them each read on their own (audit A50-064).
 
+#![cfg_attr(not(feature = "http"), allow(dead_code))]
+
 /// Message for an error response whose body is not a Google envelope.
 /// The body is not quoted (R18-A6). Error text is the surface callers
 /// log most, and an unparsed body is wholly server chosen, so quoting

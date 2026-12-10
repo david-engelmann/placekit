@@ -7,11 +7,13 @@
 //! PyO3 binding over it.
 
 pub mod address;
+#[cfg(feature = "http")]
 pub mod client;
 pub(crate) mod envelope;
 pub mod errors;
 pub mod mask;
 pub mod models;
+#[cfg(feature = "http")]
 pub(crate) mod screening;
 
 // The crate root re-exports the surface a consumer needs to
@@ -23,6 +25,7 @@ pub(crate) mod screening;
 // and response types stay behind their module paths, where
 // the module map groups them by endpoint and concern.
 pub use address::ComponentData;
+#[cfg(feature = "http")]
 pub use client::{
     Client, ClientBuilder, RequestMeta, DEFAULT_BASE_URL, DEFAULT_MAX_RESPONSE_BYTES,
     DEFAULT_TIMEOUT,
