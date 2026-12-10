@@ -85,7 +85,15 @@ from placekit.models import (
 
 
 def test_text_search_sync(client, stub_server):
-    result = client.text_search("cafes in Sydney")
+    # Default search mask is IDs Only (places.id, places.name, nextPageToken).
+    id_only = client.text_search("cafes in Sydney")
+    assert len(id_only.places) == 2
+    assert id_only.places[0].id == "ChIJrTLr-GyuEmsRBfy61i59si0"
+    assert id_only.places[0].name == "places/ChIJrTLr-GyuEmsRBfy61i59si0"
+    assert id_only.places[0].display_text is None
+    assert header(stub_server, "X-Goog-FieldMask") == "places.id,places.name,nextPageToken"
+
+    result = client.text_search("cafes in Sydney", fields=FieldMask.search_enterprise())
     assert len(result.places) == 2
     first = result.places[0]
     assert first.id == "ChIJrTLr-GyuEmsRBfy61i59si0"
@@ -95,9 +103,8 @@ def test_text_search_sync(client, stub_server):
     assert first.location is not None
     assert first.location.latitude == pytest.approx(-33.866784)
     assert result.next_page_token == "Aen7H9k2QpXv4mZ8wRtYuIoP3sDfGhJkL6zXcVbNmQ9wErTyUiOpA2sDfGhJkL5zXcVbNmQ8wErTyUiOpA1sDfGhJkL4zXcVbNmQ7wErTy9"
-    # The default mask now includes the resource name (finding A3).
     assert first.name == "places/ChIJrTLr-GyuEmsRBfy61i59si0"
-    # searchUri is mask gated and not in the default mask.
+    # searchUri is mask gated and not in the preset mask.
     assert result.search_uri is None
     # Protocol assertions on what actually went over the wire.
     assert header(stub_server, "X-Goog-Api-Key") == "test-api-key"
@@ -125,11 +132,16 @@ def test_text_search_pagination_token_sent(client, stub_server):
 
 
 def test_nearby_search_sync(client, stub_server):
-    result = client.nearby_search((-33.8668, 151.2071), 800.0, included_types=["cafe"])
+    result = client.nearby_search(
+        (-33.8668, 151.2071),
+        800.0,
+        included_types=["cafe"],
+        fields=FieldMask.search_pro(),
+    )
     assert len(result.places) == 1
     assert result.places[0].primary_type == "cafe"
     mask = header(stub_server, "X-Goog-FieldMask")
-    assert mask is not None and "nextPageToken" not in mask
+    assert mask is not None
     body = json.loads(stub_server.last_request["body"])
     circle = body["locationRestriction"]["circle"]
     assert circle["center"]["latitude"] == pytest.approx(-33.8668)
@@ -137,8 +149,16 @@ def test_nearby_search_sync(client, stub_server):
     assert body["includedTypes"] == ["cafe"]
 
 
-def test_place_details_sync(client):
-    place = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+def test_place_details_sync(client, stub_server):
+    id_only = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+    assert id_only.id == "ChIJrTLr-GyuEmsRBfy61i59si0"
+    assert id_only.name == "places/ChIJrTLr-GyuEmsRBfy61i59si0"
+    assert id_only.display_text is None
+    assert header(stub_server, "X-Goog-FieldMask") == "id,name"
+
+    place = client.place_details(
+        "ChIJrTLr-GyuEmsRBfy61i59si0", fields=FieldMask.details_atmosphere()
+    )
     assert place.display_text == "Bianco Latte"
     assert place.national_phone_number == "(02) 5550 1234"
     assert place.website_uri == "https://example.com/"
@@ -152,17 +172,11 @@ def test_place_details_sync(client):
     assert periods[0].open is not None and periods[0].open.day == 3
     assert periods[0].open.hour == 7
     assert periods[0].close is not None and periods[0].close.hour == 15
-    # Photo URI fields are typed (finding C5); photos are in the default
-    # mask, so these hold on a default call.
+    # Photo URI fields are typed (finding C5) when photos is requested.
     photo = place.photos[0]
     assert photo.flag_content_uri == "https://maps.example.com/flag/photo"
     assert photo.google_maps_uri == "https://maps.google.com/?cid=1234567890"
-    # Structured address fields are typed (finding C4) but not in the
-    # default mask, so they arrive only when requested, as here.
     assert place.attributions[0].provider == "Example Maps Data"
-    # The default mask requests editorialSummary since Round 6 typed
-    # it, so the stub serves it on a default call and the typed
-    # attribute is populated.
     assert place.editorial_summary is not None
     assert place.editorial_summary.text.startswith("A bright corner cafe")
 
@@ -204,11 +218,6 @@ def test_place_details_typed_fields_with_explicit_mask(client):
 
 
 def test_editorial_summary_typed_needs_explicit_field(client):
-    # Round 6 rework of the earlier raw-only form of this test.
-    # editorialSummary is typed now as a LocalizedText. Through the
-    # client with an explicit mask the typed attribute is populated
-    # and the payload still survives in raw, and the field joins the
-    # default details mask, so a default call populates it too.
     place = client.place_details(
         "ChIJrTLr-GyuEmsRBfy61i59si0", fields=["id", "editorialSummary"]
     )
@@ -218,8 +227,8 @@ def test_editorial_summary_typed_needs_explicit_field(client):
     # And fields outside the explicit mask stay absent.
     assert place.national_phone_number is None
     default = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
-    assert default.editorial_summary is not None
-    assert default.editorial_summary.text.startswith("A bright corner cafe")
+    assert default.editorial_summary is None
+    assert "editorialSummary" not in default.raw
 
 
 def test_autocomplete_sync(client):
@@ -308,7 +317,7 @@ def test_place_details_accepts_a_place_object(client):
     # the object that was passed in.
     result = client.text_search("cafes in Sydney")
     search_place = result.places[0]
-    details = client.place_details(search_place)
+    details = client.place_details(search_place, fields=FieldMask.details_enterprise())
     assert isinstance(details, Place)
     assert details.id == search_place.id
     assert details is not search_place
@@ -409,7 +418,9 @@ def test_place_details_accepts_a_place_object_async(api_key, base_url):
         client = AsyncClient(api_key, base_url=base_url)
         result = await client.text_search("cafes in Sydney")
         search_place = result.places[0]
-        details = await client.place_details(search_place)
+        details = await client.place_details(
+            search_place, fields=FieldMask.details_enterprise()
+        )
         assert details.id == search_place.id
         assert details is not search_place
         assert details.national_phone_number == "(02) 5550 1234"
@@ -457,7 +468,7 @@ def test_place_details_rejects_a_wrongly_typed_id_before_any_request_async(
 def test_place_photo_accepts_a_photo_object(client):
     # D2: the Photo itself is the fetch argument. The resolver reads
     # its name and the bytes match the string form assertions.
-    details = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+    details = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0", fields=["id", "photos"])
     media = client.place_photo(details.photos[0], max_width_px=400)
     assert isinstance(media, PhotoMedia)
     assert media.content_type == "image/png"
@@ -475,7 +486,7 @@ def test_place_photo_photo_form_defaults_to_the_photo_width(
     # redirect follow would overwrite the media request, so the
     # wire assertion observes the same call through the URI form
     # after the byte form has been exercised.
-    details = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+    details = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0", fields=["id", "photos"])
     photo = details.photos[0]
     media = client.place_photo(photo)
     assert isinstance(media, PhotoMedia)
@@ -494,7 +505,7 @@ def test_place_photo_explicit_size_suppresses_the_default(
     # so an explicit height travels alone with no defaulted width
     # beside it. Observed through the URI form for the reason the
     # width default test records.
-    details = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+    details = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0", fields=["id", "photos"])
     photo = details.photos[0]
     result = client.place_photo(photo, max_height_px=300, skip_http_redirect=True)
     assert isinstance(result, PhotoUriResult)
@@ -534,7 +545,7 @@ def test_place_photo_photo_without_dimensions_fails_locally(
 def test_place_photo_photo_form_skip_redirect_returns_uri(client):
     # D2: the URI flow is identical for both argument shapes, and
     # the result carries the photo name.
-    details = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+    details = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0", fields=["id", "photos"])
     photo = details.photos[0]
     result = client.place_photo(photo, skip_http_redirect=True)
     assert isinstance(result, PhotoUriResult)
@@ -578,7 +589,7 @@ def test_place_photo_accepts_a_photo_object_async(api_key, base_url):
     # D2, async mirror of the sync object form test.
     async def run():
         client = AsyncClient(api_key, base_url=base_url)
-        details = await client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+        details = await client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0", fields=["id", "photos"])
         media = await client.place_photo(details.photos[0], max_width_px=400)
         assert isinstance(media, PhotoMedia)
         assert media.content == PHOTO_FIXTURE.read_bytes()
@@ -593,7 +604,7 @@ def test_place_photo_photo_form_defaults_to_the_photo_width_async(
     # the URI form for the reason the sync test records.
     async def run():
         client = AsyncClient(api_key, base_url=base_url)
-        details = await client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+        details = await client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0", fields=["id", "photos"])
         result = await client.place_photo(
             details.photos[0], skip_http_redirect=True
         )
@@ -619,7 +630,7 @@ def test_unrequested_attributes_read_as_not_returned(client):
     assert place.national_phone_number is None
     assert place.reviews == []
     assert "websiteUri" not in place.raw
-    details = client.place_details(place.id)
+    details = client.place_details(place.id, fields=FieldMask.details_enterprise())
     assert details.website_uri == "https://example.com/"
     assert details.national_phone_number == "(02) 5550 1234"
 
@@ -749,11 +760,12 @@ def test_masked_raw_carries_no_fabricated_keys(client):
     suggestions = client.autocomplete("Bianco")
     prediction = suggestions.place_predictions[0]
     assert "distanceMeters" not in prediction.raw
-    # Place Details on the default mask: since Round 5 the default
-    # mask requests every modelled field (RC-07), so these keys are
-    # present in raw; under an explicit narrow mask they stay absent,
+    # Place Details on details_atmosphere requests every modelled field;
+    # on default IDs-Only or an explicit narrow mask other keys stay absent,
     # which is the no-fabrication principle this test guards.
-    place = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+    place = client.place_details(
+        "ChIJrTLr-GyuEmsRBfy61i59si0", fields=FieldMask.details_atmosphere()
+    )
     for present in (
         "postalAddress",
         "adrFormatAddress",
@@ -920,10 +932,12 @@ def test_invalid_field_mask_rejected():
 def test_async_client_matches_sync(api_key, base_url):
     async def run():
         client = AsyncClient(api_key, base_url=base_url)
-        result = await client.text_search("cafes in Sydney")
+        result = await client.text_search("cafes in Sydney", fields=FieldMask.search_pro())
         assert len(result.places) == 2
         assert result.places[0].display_text == "Bianco Latte"
-        place = await client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+        place = await client.place_details(
+            "ChIJrTLr-GyuEmsRBfy61i59si0", fields=FieldMask.details_enterprise()
+        )
         assert place.national_phone_number == "(02) 5550 1234"
         nearby = await client.nearby_search((-33.8668, 151.2071), 500.0)
         assert len(nearby.places) == 1
@@ -1055,7 +1069,7 @@ def test_envelope_http_disagreement_is_flagged(client, raw_response):
 
 
 def test_gzipped_details_decode(client):
-    place = client.place_details("gzip-place")
+    place = client.place_details("gzip-place", fields=FieldMask.details_pro())
     assert place.display_text == "Bianco Latte"
 
 
@@ -1284,6 +1298,7 @@ TRANSLATED_ATTRIBUTES = {
     "retryable",
     "retry_after",
     "server_message",
+    "request_id",
     "context",
 }
 
@@ -1533,10 +1548,11 @@ def test_field_mask_deduplicates_and_set_input_is_deterministic():
 
 
 def test_place_details_default_mask_covers_modelled_fields(client):
-    # RC-07: the default Place Details mask now asks for every modelled
-    # field, so these attributes arrive populated instead of reading as
-    # permanently empty.
-    place = client.place_details("ChIJrTLr-GyuEmsRBfy61i59si0")
+    # v0.3.0: place_details default mask is IDs Only, while details_atmosphere()
+    # covers every modelled details field.
+    place = client.place_details(
+        "ChIJrTLr-GyuEmsRBfy61i59si0", fields=FieldMask.details_atmosphere()
+    )
     assert place.plus_code is not None and place.plus_code.global_code
     assert place.viewport is not None
     assert place.address_components
@@ -2427,15 +2443,19 @@ def test_secondary_opening_hours_decode_with_type():
 
 def _assert_details_only_paths(paths):
     from placekit.fields import (
+        DETAILS_ATMOSPHERE_FIELDS,
         NEARBY_SEARCH_FIELDS,
         PLACE_DETAILS_FIELDS,
+        SEARCH_ENTERPRISE_FIELDS,
         TEXT_SEARCH_FIELDS,
     )
 
+    assert set(PLACE_DETAILS_FIELDS) == {"id", "name"}
     for path in paths:
-        assert path in PLACE_DETAILS_FIELDS
+        assert path in DETAILS_ATMOSPHERE_FIELDS
         assert f"places.{path}" not in TEXT_SEARCH_FIELDS
         assert f"places.{path}" not in NEARBY_SEARCH_FIELDS
+        assert f"places.{path}" not in SEARCH_ENTERPRISE_FIELDS
 
 
 def test_round6_group1_mask_paths():
@@ -2880,7 +2900,7 @@ def test_round6_group6_mask_paths():
 # ---------------------------------------------------------------------------
 
 
-def test_time_zone_id_decodes_and_version_stays_raw():
+def test_time_zone_id_and_version_decode():
     from placekit.models import Place
 
     place = Place.from_api(
@@ -2888,9 +2908,7 @@ def test_time_zone_id_decodes_and_version_stays_raw():
     )
     assert place.time_zone is not None
     assert place.time_zone.id == "Australia/Sydney"
-    # The version is database metadata under the stated exception: it
-    # is not an attribute of TimeZone and stays reachable in raw.
-    assert not hasattr(place.time_zone, "version")
+    assert place.time_zone.version == "2025a"
     assert place.raw["timeZone"]["version"] == "2025a"
 
 

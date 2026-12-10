@@ -38,7 +38,7 @@ import textwrap
 from pathlib import Path
 
 import placekit
-from placekit import Client
+from placekit import Client, FieldMask
 from placekit import address, models
 from placekit.client import _Base
 from placekit.models import Place
@@ -115,7 +115,7 @@ def test_node_raws_share_nothing_with_each_other_through_the_client(
     api_key, base_url
 ):
     client = Client(api_key, base_url=base_url)
-    result = client.text_search("cafes in Sydney")
+    result = client.text_search("cafes in Sydney", fields=FieldMask.search_pro())
     place = result.places[0]
     wire_text = place.display_name.raw["text"]
     place.display_name.raw["text"] = "Mutated"
@@ -127,8 +127,8 @@ def test_node_raws_share_nothing_with_each_other_through_the_client(
 
 def test_client_results_do_not_reach_each_other(api_key, base_url):
     client = Client(api_key, base_url=base_url)
-    first = client.text_search("cafes in Sydney")
-    second = client.text_search("cafes in Sydney")
+    first = client.text_search("cafes in Sydney", fields=FieldMask.search_pro())
+    second = client.text_search("cafes in Sydney", fields=FieldMask.search_pro())
     first.raw["places"][0]["displayName"]["text"] = "Mutated"
     first.places[0].display_name.raw["text"] = "Mutated"
     assert second.places[0].display_text == second.raw["places"][0][
@@ -164,7 +164,7 @@ def test_decode_inside_a_window_adopts_the_windows_raw_root():
 
 def test_the_owned_window_closes_when_the_call_returns(api_key, base_url):
     client = Client(api_key, base_url=base_url)
-    result = client.text_search("cafes in Sydney")
+    result = client.text_search("cafes in Sydney", fields=FieldMask.search_pro())
     # The ownership state itself is the evidence, asserted
     # directly rather than through an isolation outcome the fail
     # safe copying path would make true on both paths. The

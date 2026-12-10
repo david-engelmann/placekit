@@ -39,6 +39,9 @@ Documentation = "https://github.com/david-engelmann/placekit/blob/main/docs/READ
 [project.optional-dependencies]
 dev = ["pytest==9.2.0", "mypy==2.4.1", "maturin==1.16.0", "tomli==2.5.0; python_version < \"3.11\""]
 
+[project.entry-points."pytest11"]
+placekit = "placekit.testing_fixtures"
+
 [tool.maturin]
 python-source = "python"
 module-name = "placekit._placekit"

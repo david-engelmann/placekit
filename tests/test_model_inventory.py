@@ -49,6 +49,7 @@ SHARED_MODELS = {
     "PostalAddress",
     "StringMatch",
     "Suggestion",
+    "TimeZone",
     "Viewport",
 }
 

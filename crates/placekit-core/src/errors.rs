@@ -37,6 +37,9 @@ pub struct ApiError {
     /// envelope message, where `message` holds the fixed text
     /// standing in for one instead.
     pub server_message: Option<String>,
+    /// The server-supplied request identifier (`x-goog-request-id` or
+    /// `x-guploader-uploadid`) when present on the HTTP response.
+    pub request_id: Option<String>,
 }
 
 /// One well formed field violation of a `google.rpc.BadRequest`
@@ -271,6 +274,22 @@ impl Error {
     pub fn server_message(&self) -> Option<&str> {
         self.api_parts()
             .and_then(|parts| parts.server_message.as_deref())
+    }
+
+    /// The server-supplied request identifier (`x-goog-request-id` or
+    /// `x-guploader-uploadid`), when the failure came from an HTTP response
+    /// carrying one.
+    pub fn request_id(&self) -> Option<&str> {
+        self.api_parts()?.request_id.as_deref()
+    }
+
+    /// Attach the response `request_id` after construction when the error
+    /// carries an API response.
+    pub(crate) fn with_request_id(mut self, request_id: Option<String>) -> Self {
+        if let Some(parts) = self.api_parts_mut() {
+            parts.request_id = request_id;
+        }
+        self
     }
 
     /// True when the envelope `code` and the HTTP status disagree. The
@@ -668,6 +687,7 @@ impl Error {
             details,
             retry_after: None,
             server_message,
+            request_id: None,
         };
         match parts.google_status.as_str() {
             "UNAUTHENTICATED" | "PERMISSION_DENIED" => Error::Auth {
@@ -3077,6 +3097,7 @@ mod tests {
             details: Vec::new(),
             retry_after: Some(7.5),
             server_message: Some("quota".to_string()),
+            request_id: None,
         };
         let cloned = parts.clone();
         assert_eq!(parts, cloned);

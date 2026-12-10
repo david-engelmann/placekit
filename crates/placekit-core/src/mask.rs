@@ -14,9 +14,284 @@
 use crate::errors::Error;
 use reqwest::header::HeaderValue;
 
+/// Google Places API (New) billing SKU tier for a field mask.
+///
+/// A request is billed at the highest SKU tier among the fields
+/// requested in `X-Goog-FieldMask`. Ordered from lowest cost
+/// (`IdsOnly`) to highest (`EnterpriseAtmosphere`), with `Unknown`
+/// last so any unrecognized path flags the mask instead of claiming a
+/// cheaper tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BillingTier {
+    IdsOnly,
+    Essentials,
+    Pro,
+    Enterprise,
+    EnterpriseAtmosphere,
+    Unknown,
+}
+
+impl BillingTier {
+    /// Machine-readable tier identifier shared with the Python API.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            BillingTier::IdsOnly => "ids_only",
+            BillingTier::Essentials => "essentials",
+            BillingTier::Pro => "pro",
+            BillingTier::Enterprise => "enterprise",
+            BillingTier::EnterpriseAtmosphere => "enterprise_atmosphere",
+            BillingTier::Unknown => "unknown",
+        }
+    }
+}
+
+impl std::fmt::Display for BillingTier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Endpoint context used when classifying field-mask billing tiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EndpointKind {
+    PlaceDetails,
+    TextSearch,
+    NearbySearch,
+    Autocomplete,
+}
+
+impl EndpointKind {
+    /// Parse an endpoint identifier string (`"place_details"`,
+    /// `"text_search"`, `"nearby_search"`, `"autocomplete"`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "place_details" => Some(Self::PlaceDetails),
+            "text_search" => Some(Self::TextSearch),
+            "nearby_search" => Some(Self::NearbySearch),
+            "autocomplete" => Some(Self::Autocomplete),
+            _ => None,
+        }
+    }
+}
+
+/// Classify a single field-mask path under the Places API (New) SKU rules.
+///
+/// Sub-paths (such as `places.displayName.text` or
+/// `currentOpeningHours.openNow`) inherit the SKU tier of their root Place
+/// field.
+pub fn classify_field(path: &str, endpoint: EndpointKind) -> BillingTier {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed == "*" {
+        return BillingTier::Unknown;
+    }
+    if matches!(endpoint, EndpointKind::Autocomplete) {
+        let root = trimmed.split('.').next().unwrap_or("");
+        if root == "suggestions" {
+            return BillingTier::Essentials;
+        }
+        return BillingTier::Unknown;
+    }
+    // Search responses can carry top-level envelope fields alongside
+    // `places.*`.
+    let root_top = trimmed.split('.').next().unwrap_or("");
+    if matches!(
+        endpoint,
+        EndpointKind::TextSearch | EndpointKind::NearbySearch
+    ) {
+        if root_top == "nextPageToken" {
+            return if matches!(endpoint, EndpointKind::TextSearch) {
+                BillingTier::IdsOnly
+            } else {
+                BillingTier::Unknown
+            };
+        }
+        if root_top == "searchUri" {
+            return BillingTier::IdsOnly;
+        }
+        if root_top == "routingSummaries" {
+            return BillingTier::EnterpriseAtmosphere;
+        }
+        if root_top == "contextualContents" {
+            return BillingTier::EnterpriseAtmosphere;
+        }
+    }
+    let field_path = match endpoint {
+        EndpointKind::TextSearch | EndpointKind::NearbySearch => {
+            if let Some(rest) = trimmed.strip_prefix("places.") {
+                rest
+            } else if trimmed == "places" {
+                return BillingTier::EnterpriseAtmosphere;
+            } else {
+                return BillingTier::Unknown;
+            }
+        }
+        EndpointKind::PlaceDetails => trimmed.strip_prefix("places.").unwrap_or(trimmed),
+        EndpointKind::Autocomplete => unreachable!(),
+    };
+    let field = field_path.split('.').next().unwrap_or("");
+    let details_tier = match field {
+        // Place Details Essentials (IDs Only)
+        "id" | "name" | "movedPlace" | "movedPlaceId" | "attributions" | "consumerAlert" => {
+            BillingTier::IdsOnly
+        }
+        // Photos: IDs Only on Place Details, Pro on Text Search and Nearby Search
+        "photos" => match endpoint {
+            EndpointKind::PlaceDetails => BillingTier::IdsOnly,
+            EndpointKind::TextSearch | EndpointKind::NearbySearch => BillingTier::Pro,
+            EndpointKind::Autocomplete => BillingTier::Unknown,
+        },
+        // Place Details Essentials (Pro on Text Search & Nearby Search)
+        "addressComponents"
+        | "addressDescriptor"
+        | "adrFormatAddress"
+        | "formattedAddress"
+        | "location"
+        | "plusCode"
+        | "postalAddress"
+        | "shortFormattedAddress"
+        | "types"
+        | "viewport" => BillingTier::Essentials,
+        // Pro across all three endpoints
+        "accessibilityOptions"
+        | "businessStatus"
+        | "containingPlaces"
+        | "displayName"
+        | "entrances"
+        | "googleMapsLinks"
+        | "googleMapsTypeLabel"
+        | "googleMapsUri"
+        | "iconBackgroundColor"
+        | "iconMaskBaseUri"
+        | "navigationPoints"
+        | "openingDate"
+        | "primaryType"
+        | "primaryTypeDisplayName"
+        | "pureServiceAreaBusiness"
+        | "subDestinations"
+        | "timeZone"
+        | "utcOffsetMinutes" => BillingTier::Pro,
+        // Enterprise across all three endpoints
+        "currentOpeningHours"
+        | "currentSecondaryOpeningHours"
+        | "internationalPhoneNumber"
+        | "nationalPhoneNumber"
+        | "priceLevel"
+        | "priceRange"
+        | "rating"
+        | "regularOpeningHours"
+        | "regularSecondaryOpeningHours"
+        | "transitStation"
+        | "userRatingCount"
+        | "websiteUri" => BillingTier::Enterprise,
+        // Enterprise + Atmosphere across all three endpoints
+        "allowsDogs"
+        | "curbsidePickup"
+        | "delivery"
+        | "dineIn"
+        | "editorialSummary"
+        | "evChargeAmenitySummary"
+        | "evChargeOptions"
+        | "fuelOptions"
+        | "generativeSummary"
+        | "goodForChildren"
+        | "goodForGroups"
+        | "goodForWatchingSports"
+        | "liveMusic"
+        | "menuForChildren"
+        | "neighborhoodSummary"
+        | "outdoorSeating"
+        | "parkingOptions"
+        | "paymentOptions"
+        | "reservable"
+        | "restroom"
+        | "reviewSummary"
+        | "reviews"
+        | "routingSummaries"
+        | "servesBeer"
+        | "servesBreakfast"
+        | "servesBrunch"
+        | "servesCocktails"
+        | "servesCoffee"
+        | "servesDessert"
+        | "servesDinner"
+        | "servesLunch"
+        | "servesVegetarianFood"
+        | "servesWine"
+        | "takeout" => BillingTier::EnterpriseAtmosphere,
+        _ => BillingTier::Unknown,
+    };
+    match endpoint {
+        EndpointKind::PlaceDetails => details_tier,
+        EndpointKind::TextSearch => match details_tier {
+            BillingTier::Essentials => BillingTier::Pro,
+            other => other,
+        },
+        EndpointKind::NearbySearch => match details_tier {
+            BillingTier::IdsOnly | BillingTier::Essentials => BillingTier::Pro,
+            other => other,
+        },
+        EndpointKind::Autocomplete => BillingTier::Unknown,
+    }
+}
+
+/// Infer the endpoint when `endpoint` is omitted: `TextSearch` when any
+/// path uses a search prefix (`places.`, `nextPageToken`, `searchUri`,
+/// `routingSummaries`, `contextualContents`), `Autocomplete` when any
+/// path starts with `suggestions.`, otherwise `PlaceDetails`.
+pub fn infer_endpoint<I, S>(paths: I) -> EndpointKind
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut saw_suggestions = false;
+    for p in paths {
+        let s = p.as_ref().trim();
+        if s.starts_with("places.")
+            || s == "places"
+            || s == "nextPageToken"
+            || s == "searchUri"
+            || s.starts_with("routingSummaries")
+            || s.starts_with("contextualContents")
+        {
+            return EndpointKind::TextSearch;
+        }
+        if s.starts_with("suggestions.") || s == "suggestions" {
+            saw_suggestions = true;
+        }
+    }
+    if saw_suggestions {
+        EndpointKind::Autocomplete
+    } else {
+        EndpointKind::PlaceDetails
+    }
+}
+
+/// Compute the effective billing tier for a collection of field paths.
+///
+/// The highest SKU tier among all paths wins. Returns [`BillingTier::Unknown`]
+/// for an empty slice or if any path is unknown.
+pub fn mask_tier_for_paths<I, S>(paths: I, endpoint: Option<EndpointKind>) -> BillingTier
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let items: Vec<String> = paths.into_iter().map(|s| s.as_ref().to_owned()).collect();
+    if items.is_empty() {
+        return BillingTier::Unknown;
+    }
+    let resolved = endpoint.unwrap_or_else(|| infer_endpoint(&items));
+    let mut highest = BillingTier::IdsOnly;
+    for item in &items {
+        let tier = classify_field(item, resolved);
+        if tier > highest {
+            highest = tier;
+        }
+    }
+    highest
+}
+
 /// Upper bound on the number of paths in one mask (R4-11). The
-/// largest curated default, the Place Details default below, holds
-/// 72 paths. The bound exists so an unbounded caller supplied list
+/// largest curated preset, `details_atmosphere`, holds 72 paths. The bound exists so an unbounded caller supplied list
 /// cannot build an unbounded header.
 pub const MAX_MASK_PATHS: usize = 100;
 
@@ -216,6 +491,13 @@ impl FieldMask {
         &self.paths
     }
 
+    /// The billing SKU tier of this mask. When `endpoint` is `None`,
+    /// the endpoint is inferred from the paths (`places.*` -> `TextSearch`,
+    /// `suggestions.*` -> `Autocomplete`, otherwise `PlaceDetails`).
+    pub fn billing_tier(&self, endpoint: Option<EndpointKind>) -> BillingTier {
+        mask_tier_for_paths(&self.paths, endpoint)
+    }
+
     fn from_static(paths: &[&str]) -> Self {
         let paths: Vec<String> = paths.iter().map(|s| (*s).to_owned()).collect();
         let header = paths.join(",");
@@ -228,14 +510,89 @@ impl FieldMask {
         }
     }
 
-    /// Default mask for Text Search. Covers identity, address, rating and
-    /// photos, plus the pagination token.
+    /// Cost-safe default mask for Text Search (`IDs Only` SKU):
+    /// `places.id`, `places.name`, and `nextPageToken`.
     pub fn text_search_default() -> &'static Self {
-        static DEFAULT: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
-        DEFAULT.get_or_init(Self::text_search_mask)
+        Self::search_ids_only()
     }
 
-    fn text_search_mask() -> Self {
+    /// `IDs Only` preset for Text Search (`places.id`, `places.name`, `nextPageToken`).
+    pub fn search_ids_only() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(|| Self::from_static(&["places.id", "places.name", "nextPageToken"]))
+    }
+
+    /// `Essentials` preset for search (identity + address/location paths;
+    /// note Text Search & Nearby Search bill address/location at `Pro`).
+    pub fn search_essentials() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(|| {
+            Self::from_static(&[
+                "places.id",
+                "places.name",
+                "places.formattedAddress",
+                "places.location",
+                "places.types",
+                "places.viewport",
+                "nextPageToken",
+            ])
+        })
+    }
+
+    /// `Pro` preset for search: identity, display name, address, location,
+    /// primary type, business status, photos, and pagination token.
+    pub fn search_pro() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(|| {
+            Self::from_static(&[
+                "places.id",
+                "places.name",
+                "places.displayName",
+                "places.formattedAddress",
+                "places.location",
+                "places.types",
+                "places.primaryType",
+                "places.businessStatus",
+                "places.photos",
+                "nextPageToken",
+            ])
+        })
+    }
+
+    /// `Enterprise` preset for search: adds rating, user rating count, and price level.
+    pub fn search_enterprise() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(Self::text_search_enterprise_mask)
+    }
+
+    /// `Enterprise + Atmosphere` preset for search: adds reviews, editorial
+    /// summary, and service/amenity indicators.
+    pub fn search_atmosphere() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(|| {
+            Self::from_static(&[
+                "places.id",
+                "places.name",
+                "places.displayName",
+                "places.formattedAddress",
+                "places.location",
+                "places.rating",
+                "places.userRatingCount",
+                "places.types",
+                "places.primaryType",
+                "places.priceLevel",
+                "places.businessStatus",
+                "places.photos",
+                "places.reviews",
+                "places.editorialSummary",
+                "places.outdoorSeating",
+                "places.reservable",
+                "nextPageToken",
+            ])
+        })
+    }
+
+    fn text_search_enterprise_mask() -> Self {
         Self::from_static(&[
             "places.id",
             "places.name",
@@ -253,36 +610,143 @@ impl FieldMask {
         ])
     }
 
-    /// Default mask for Nearby Search (which has no pagination token).
+    /// Cost-safe default mask for Nearby Search (`places.id`, `places.name`).
     pub fn nearby_search_default() -> &'static Self {
         static DEFAULT: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
-        DEFAULT.get_or_init(Self::nearby_search_mask)
+        DEFAULT.get_or_init(|| Self::from_static(&["places.id", "places.name"]))
     }
 
-    fn nearby_search_mask() -> Self {
-        Self::from_static(&[
-            "places.id",
-            "places.name",
-            "places.displayName",
-            "places.formattedAddress",
-            "places.location",
-            "places.rating",
-            "places.userRatingCount",
-            "places.types",
-            "places.primaryType",
-            "places.priceLevel",
-            "places.businessStatus",
-            "places.photos",
-        ])
-    }
-
-    /// Default mask for Place Details. Field paths here are unprefixed
-    /// because the response is a single place. This is every modelled
-    /// field, mirroring `PLACE_DETAILS_FIELDS` in the Python package,
-    /// because the method promises full details.
+    /// Cost-safe default mask for Place Details (`IDs Only` SKU): `id`, `name`.
     pub fn place_details_default() -> &'static Self {
-        static DEFAULT: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
-        DEFAULT.get_or_init(Self::place_details_mask)
+        Self::details_ids_only()
+    }
+
+    /// `IDs Only` preset for Place Details (`id`, `name`).
+    pub fn details_ids_only() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(|| Self::from_static(&["id", "name"]))
+    }
+
+    /// `Essentials` preset for Place Details: identity + structured address,
+    /// coordinates, plus code, postal address, types, and viewport.
+    pub fn details_essentials() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(|| {
+            Self::from_static(&[
+                "id",
+                "name",
+                "formattedAddress",
+                "shortFormattedAddress",
+                "location",
+                "types",
+                "addressComponents",
+                "adrFormatAddress",
+                "plusCode",
+                "postalAddress",
+                "viewport",
+                "addressDescriptor",
+            ])
+        })
+    }
+
+    /// `Pro` preset for Place Details: `Essentials` plus display name,
+    /// primary type, business status, Maps URIs, icons, time zone, UTC offset,
+    /// and photos.
+    pub fn details_pro() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(|| {
+            Self::from_static(&[
+                "id",
+                "name",
+                "displayName",
+                "formattedAddress",
+                "shortFormattedAddress",
+                "location",
+                "types",
+                "primaryType",
+                "primaryTypeDisplayName",
+                "businessStatus",
+                "photos",
+                "googleMapsUri",
+                "googleMapsLinks",
+                "googleMapsTypeLabel",
+                "iconMaskBaseUri",
+                "iconBackgroundColor",
+                "openingDate",
+                "utcOffsetMinutes",
+                "timeZone",
+                "pureServiceAreaBusiness",
+                "movedPlace",
+                "movedPlaceId",
+                "addressComponents",
+                "adrFormatAddress",
+                "plusCode",
+                "postalAddress",
+                "viewport",
+                "attributions",
+                "consumerAlert",
+                "accessibilityOptions",
+                "addressDescriptor",
+            ])
+        })
+    }
+
+    /// `Enterprise` preset for Place Details: `Pro` plus phone numbers,
+    /// website URI, opening hours, rating, user rating count, and price info.
+    pub fn details_enterprise() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(|| {
+            Self::from_static(&[
+                "id",
+                "name",
+                "displayName",
+                "formattedAddress",
+                "shortFormattedAddress",
+                "location",
+                "rating",
+                "userRatingCount",
+                "types",
+                "primaryType",
+                "primaryTypeDisplayName",
+                "priceLevel",
+                "priceRange",
+                "businessStatus",
+                "photos",
+                "nationalPhoneNumber",
+                "internationalPhoneNumber",
+                "websiteUri",
+                "googleMapsUri",
+                "googleMapsLinks",
+                "googleMapsTypeLabel",
+                "regularOpeningHours",
+                "currentOpeningHours",
+                "currentSecondaryOpeningHours",
+                "regularSecondaryOpeningHours",
+                "addressComponents",
+                "adrFormatAddress",
+                "plusCode",
+                "postalAddress",
+                "viewport",
+                "attributions",
+                "iconMaskBaseUri",
+                "iconBackgroundColor",
+                "openingDate",
+                "utcOffsetMinutes",
+                "timeZone",
+                "pureServiceAreaBusiness",
+                "movedPlace",
+                "movedPlaceId",
+                "consumerAlert",
+                "accessibilityOptions",
+                "addressDescriptor",
+            ])
+        })
+    }
+
+    /// `Enterprise + Atmosphere` preset for Place Details: every modelled field.
+    pub fn details_atmosphere() -> &'static Self {
+        static MASK: std::sync::OnceLock<FieldMask> = std::sync::OnceLock::new();
+        MASK.get_or_init(Self::place_details_mask)
     }
 
     fn place_details_mask() -> Self {
@@ -752,20 +1216,22 @@ mod tests {
         // it.
         assert_eq!(
             FieldMask::text_search_default().header_value(),
+            "places.id,places.name,nextPageToken"
+        );
+        assert_eq!(
+            FieldMask::nearby_search_default().header_value(),
+            "places.id,places.name"
+        );
+        assert_eq!(FieldMask::place_details_default().header_value(), "id,name");
+        assert_eq!(
+            FieldMask::search_enterprise().header_value(),
             "places.id,places.name,places.displayName,places.formattedAddress,\
              places.location,places.rating,places.userRatingCount,places.types,\
              places.primaryType,places.priceLevel,places.businessStatus,\
              places.photos,nextPageToken"
         );
         assert_eq!(
-            FieldMask::nearby_search_default().header_value(),
-            "places.id,places.name,places.displayName,places.formattedAddress,\
-             places.location,places.rating,places.userRatingCount,places.types,\
-             places.primaryType,places.priceLevel,places.businessStatus,\
-             places.photos"
-        );
-        assert_eq!(
-            FieldMask::place_details_default().header_value(),
+            FieldMask::details_atmosphere().header_value(),
             "id,name,displayName,formattedAddress,shortFormattedAddress,\
              location,rating,userRatingCount,types,primaryType,priceLevel,\
              businessStatus,photos,nationalPhoneNumber,\
@@ -786,6 +1252,63 @@ mod tests {
              accessibilityOptions,timeZone,generativeSummary,reviewSummary,\
              consumerAlert,googleMapsLinks,priceRange,evChargeOptions,\
              addressDescriptor"
+        );
+    }
+
+    #[test]
+    fn billing_tier_classifies_presets_and_subpaths() {
+        assert_eq!(
+            FieldMask::place_details_default().billing_tier(Some(EndpointKind::PlaceDetails)),
+            BillingTier::IdsOnly
+        );
+        assert_eq!(
+            FieldMask::details_essentials().billing_tier(Some(EndpointKind::PlaceDetails)),
+            BillingTier::Essentials
+        );
+        assert_eq!(
+            FieldMask::details_pro().billing_tier(Some(EndpointKind::PlaceDetails)),
+            BillingTier::Pro
+        );
+        assert_eq!(
+            FieldMask::details_enterprise().billing_tier(Some(EndpointKind::PlaceDetails)),
+            BillingTier::Enterprise
+        );
+        assert_eq!(
+            FieldMask::details_atmosphere().billing_tier(Some(EndpointKind::PlaceDetails)),
+            BillingTier::EnterpriseAtmosphere
+        );
+        assert_eq!(
+            FieldMask::text_search_default().billing_tier(Some(EndpointKind::TextSearch)),
+            BillingTier::IdsOnly
+        );
+        assert_eq!(
+            FieldMask::nearby_search_default().billing_tier(Some(EndpointKind::NearbySearch)),
+            BillingTier::Pro
+        );
+        assert_eq!(
+            FieldMask::search_pro().billing_tier(Some(EndpointKind::TextSearch)),
+            BillingTier::Pro
+        );
+        assert_eq!(
+            FieldMask::search_enterprise().billing_tier(Some(EndpointKind::TextSearch)),
+            BillingTier::Enterprise
+        );
+        assert_eq!(
+            FieldMask::search_atmosphere().billing_tier(Some(EndpointKind::TextSearch)),
+            BillingTier::EnterpriseAtmosphere
+        );
+        // Sub-paths inherit their root field's tier.
+        assert_eq!(
+            mask_tier_for_paths(["places.displayName.text"], None),
+            BillingTier::Pro
+        );
+        assert_eq!(
+            mask_tier_for_paths(["currentOpeningHours.openNow"], None),
+            BillingTier::Enterprise
+        );
+        assert_eq!(
+            mask_tier_for_paths(["places.id", "places.unknownField"], None),
+            BillingTier::Unknown
         );
     }
 }

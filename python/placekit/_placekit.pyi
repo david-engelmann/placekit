@@ -21,6 +21,7 @@ __all__ = [
     "address_postal_code_result",
     "mask_first_invalid_path",
     "mask_sorted_order",
+    "mask_tier",
     "mask_unique_indices",
     "mask_valid_path",
     "models_payload_depth_within_limit",
@@ -78,6 +79,7 @@ def mask_unique_indices(paths: list[bytes]) -> list[int]: ...
 # Python layer itself only ever mints the ranks 0 and 1, for a
 # string member and for every other member.
 def mask_sorted_order(keys: list[tuple[int, bytes]]) -> list[int]: ...
+def mask_tier(paths: list[bytes], endpoint: Optional[str] = ...) -> str: ...
 # Each trace event is one integer read as an unsigned 64 bit value,
 # packing a kind tag in the lowest bit and a depth in the bits above
 # it. A value outside 0 to 18446744073709551615 raises OverflowError.
@@ -114,6 +116,7 @@ class PlacesError(Exception):
     retryable: bool
     retry_after: Optional[float]
     server_message: Optional[str]
+    request_id: Optional[str]
 
 @final
 class Client:
@@ -123,6 +126,7 @@ class Client:
         base_url: Optional[str] = ...,
         timeout: Optional[float] = ...,
         max_response_bytes: Optional[int] = ...,
+        proxy: Optional[str] = ...,
     ) -> "Client": ...
     def text_search(
         self, body: dict[str, Any], fields: Optional[list[str]] = ...
@@ -172,3 +176,79 @@ class Client:
         max_height_px: Optional[int] = ...,
         skip_http_redirect: bool = ...,
     ) -> CallHandle: ...
+    def text_search_with_meta(
+        self,
+        body: dict[str, Any],
+        fields: Optional[list[str]] = ...,
+        timeout: Optional[float] = ...,
+    ) -> tuple[dict[str, Any], str, int, Optional[str], float]: ...
+    def text_search_with_meta_async(
+        self,
+        body: dict[str, Any],
+        fields: Optional[list[str]] = ...,
+        timeout: Optional[float] = ...,
+    ) -> CallHandle: ...
+    def nearby_search_with_meta(
+        self,
+        body: dict[str, Any],
+        fields: Optional[list[str]] = ...,
+        timeout: Optional[float] = ...,
+    ) -> tuple[dict[str, Any], str, int, Optional[str], float]: ...
+    def nearby_search_with_meta_async(
+        self,
+        body: dict[str, Any],
+        fields: Optional[list[str]] = ...,
+        timeout: Optional[float] = ...,
+    ) -> CallHandle: ...
+    def place_details_with_meta(
+        self,
+        place_id: str,
+        fields: Optional[list[str]] = ...,
+        language_code: Optional[str] = ...,
+        region_code: Optional[str] = ...,
+        session_token: Optional[str] = ...,
+        timeout: Optional[float] = ...,
+    ) -> tuple[dict[str, Any], str, int, Optional[str], float]: ...
+    def place_details_with_meta_async(
+        self,
+        place_id: str,
+        fields: Optional[list[str]] = ...,
+        language_code: Optional[str] = ...,
+        region_code: Optional[str] = ...,
+        session_token: Optional[str] = ...,
+        timeout: Optional[float] = ...,
+    ) -> CallHandle: ...
+    def autocomplete_with_meta(
+        self,
+        body: dict[str, Any],
+        fields: Optional[list[str]] = ...,
+        timeout: Optional[float] = ...,
+    ) -> tuple[dict[str, Any], str, int, Optional[str], float]: ...
+    def autocomplete_with_meta_async(
+        self,
+        body: dict[str, Any],
+        fields: Optional[list[str]] = ...,
+        timeout: Optional[float] = ...,
+    ) -> CallHandle: ...
+    def place_photo_with_meta(
+        self,
+        photo_name: str,
+        max_width_px: Optional[int] = ...,
+        max_height_px: Optional[int] = ...,
+        skip_http_redirect: bool = ...,
+        timeout: Optional[float] = ...,
+    ) -> tuple[str, Any, Any, int, Optional[str], float]: ...
+    def place_photo_with_meta_async(
+        self,
+        photo_name: str,
+        max_width_px: Optional[int] = ...,
+        max_height_px: Optional[int] = ...,
+        skip_http_redirect: bool = ...,
+        timeout: Optional[float] = ...,
+    ) -> CallHandle: ...
+    def place_photos_batch(
+        self,
+        items: list[tuple[str, Optional[int], Optional[int]]],
+        max_concurrency: int = ...,
+        timeout: Optional[float] = ...,
+    ) -> list[tuple[str, Any, Any, int, Optional[str], float]]: ...

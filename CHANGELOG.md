@@ -4,6 +4,21 @@ All notable changes to placekit are recorded here. The format follows Keep a Cha
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
+### Changed
+
+- **Breaking.** Changed default omitted `fields` masks on `text_search`, `nearby_search`, and `place_details` (both in Python and in `placekit-core`) to cost-safe IDs-Only paths (`places.id,places.name,nextPageToken`, `places.id,places.name`, and `id,name`), preventing accidental Enterprise or Atmosphere SKU billing when `fields` is omitted. Callers needing richer fields pass explicit presets such as `FieldMask.search_enterprise()` or `FieldMask.details_atmosphere()`.
+
+### Added
+
+- Added named billing-tier `FieldMask` presets (`FieldMask.search_ids_only()`, `FieldMask.search_essentials()`, `FieldMask.search_pro()`, `FieldMask.search_enterprise()`, `FieldMask.search_atmosphere()`, `FieldMask.details_ids_only()`, `FieldMask.details_essentials()`, `FieldMask.details_pro()`, `FieldMask.details_enterprise()`, `FieldMask.details_atmosphere()`), `FieldMask.billing_tier`, `FieldMask.with_fields()`, `FieldMask.without_fields()`, `mask_a | mask_b`, and `mask_tier(fields, *, endpoint=None)` backed by Google Places API (New) SKU classification rules in `placekit-core`.
+- Added opt-in `allow_in_event_loop: bool = False` on sync `Client` so callers inside a running asyncio event loop can explicitly allow blocking calls (with the Python GIL released during Rust network I/O) without hitting `ConfigError`.
+- Added request telemetry hook `on_request` with `RequestEvent` (`endpoint`, `field_mask`, `status`, `google_status`, `latency_ms`, `request_id`, `attempt`, `error`; never carries API keys) and attached `request_id` to `PlacesError`.
+- Added the public `placekit.testing` module (`FakeClient`, `FakeAsyncClient`, `RecordedCall`, `sample_place_dict`, `sample_text_search_dict`, `sample_nearby_search_dict`, `sample_autocomplete_dict`, `.add_response`, `.add_json_file`, `.assert_max_tier`) plus auto-discovered `pytest11` fixtures (`placekit_fake_client` and `placekit_fake_async_client`) and a stability commitment for `from_api` decoders.
+- Added client-wide `language` and `region` defaults on `Client` and `AsyncClient`, explicit `proxy=` routing (never reading environment proxy variables), opt-in `RetryPolicy` (off by default, respecting `retry_after`), per-call `timeout=` overrides across all methods, and typed `SessionToken` / `new_session_token()`.
+- Added `Place.to_legacy_details()` / `placekit.legacy.to_legacy_details()`, `TimeZone.version`, `current_place_id()` for cheap IDs-Only moved-place resolution, `place_photo_uri()`, and bounded-concurrency `place_photos()` batch downloads.
+
 ## [0.2.1] - 2026-12-10
 
 ### Changed

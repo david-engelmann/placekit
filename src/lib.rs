@@ -184,9 +184,14 @@ where
 /// pure Rust work, and converted into Python objects later on the
 /// thread that collects the result. Photo responses carry no
 /// serialization step and move as they are.
+type JsonStoredMetaTuple = (serde_json::Value, String, u16, Option<String>, f64);
+type PhotoWithMetaTuple = (PhotoMedia, Option<String>, u16, Option<String>, f64);
+
 enum CallOutput {
     Json(Result<(serde_json::Value, String, u16), CoreError>),
+    JsonWithMeta(Result<JsonStoredMetaTuple, CoreError>),
     Photo(Result<(PhotoMedia, Option<String>, u16), CoreError>),
+    PhotoWithMeta(Result<PhotoWithMetaTuple, CoreError>),
     /// The call was aborted before it completed (A50-013). The
     /// settle that stores this output claims the slot ahead of
     /// the completion write, so a handle collected after an abort
@@ -219,6 +224,20 @@ fn aborted_error() -> CoreError {
 /// call with the same network class error a guarded core panic
 /// produces, so the slot is always written and the handle
 /// always completes.
+fn stored_json_with_meta<T>(
+    result: Result<(T, String, u16, placekit_core::RequestMeta), CoreError>,
+) -> CallOutput
+where
+    T: serde::Serialize,
+{
+    let stored = result.and_then(|(value, body, status, meta)| {
+        to_value_guarded(&value)
+            .map(|json| (json, body, status, meta.request_id, meta.latency_ms))
+            .map_err(|e| attach_status(e, status))
+    });
+    CallOutput::JsonWithMeta(stored)
+}
+
 fn stored_json<T>(result: Result<(T, String, u16), CoreError>) -> CallOutput
 where
     T: serde::Serialize,
@@ -334,7 +353,13 @@ impl PyCallHandle {
                 json_tuple_to_py(py, &json, body, status)
             }
             Some(CallOutput::Json(Err(err))) => Err(to_pyerr(py, err)),
+            Some(CallOutput::JsonWithMeta(Ok((json, body, status, request_id, latency_ms)))) => {
+                let typed = value_to_py(py, &json, Some(status))?;
+                result_meta_tuple(py, typed, body, status, request_id, latency_ms)
+            }
+            Some(CallOutput::JsonWithMeta(Err(err))) => Err(to_pyerr(py, err)),
             Some(CallOutput::Photo(result)) => photo_to_py(py, result),
+            Some(CallOutput::PhotoWithMeta(result)) => photo_meta_to_py(py, result),
             Some(CallOutput::Aborted) => Err(to_pyerr(py, aborted_error())),
             None => Err(to_pyerr(
                 py,
@@ -455,6 +480,10 @@ fn to_pyerr(py: Python<'_>, err: CoreError) -> PyErr {
     record_failure(
         &mut first_failure,
         instance.setattr("server_message", err.server_message()),
+    );
+    record_failure(
+        &mut first_failure,
+        instance.setattr("request_id", err.request_id()),
     );
     // The details surface (the parsed details and the field and
     // quota views extracted from them) converts as one surface,
@@ -799,6 +828,27 @@ fn mask_unique_indices(paths: Vec<Vec<u8>>) -> Vec<usize> {
 #[pyfunction]
 fn mask_sorted_order(keys: Vec<(u8, Vec<u8>)>) -> Vec<usize> {
     placekit_core::mask::sorted_order(&keys)
+}
+
+/// Classify the Google Places API (New) billing SKU tier for a list of
+/// field paths and an optional endpoint name.
+#[pyfunction]
+#[pyo3(signature = (paths, endpoint=None))]
+fn mask_tier(paths: Vec<Vec<u8>>, endpoint: Option<&str>) -> PyResult<&'static str> {
+    let ep = match endpoint {
+        None => None,
+        Some(name) => Some(placekit_core::EndpointKind::parse(name).ok_or_else(|| {
+            PyValueError::new_err(format!("unknown endpoint for mask_tier: {name:?}"))
+        })?),
+    };
+    let mut strings = Vec::with_capacity(paths.len());
+    for raw in paths {
+        let Ok(s) = std::str::from_utf8(&raw) else {
+            return Ok(placekit_core::BillingTier::Unknown.as_str());
+        };
+        strings.push(s.to_owned());
+    }
+    Ok(placekit_core::mask::mask_tier_for_paths(&strings, ep).as_str())
 }
 
 /// Whether the trace of one payload walk stays within the depth
@@ -1946,6 +1996,76 @@ fn result_tuple(
     Ok(tuple.unbind().into_any())
 }
 
+fn result_meta_tuple(
+    py: Python<'_>,
+    typed: Py<PyAny>,
+    body: String,
+    status: u16,
+    request_id: Option<String>,
+    latency_ms: f64,
+) -> PyResult<Py<PyAny>> {
+    let body = body.into_pyobject(py)?.unbind().into_any();
+    let status = status.into_pyobject(py)?.unbind().into_any();
+    let req_id = request_id.into_pyobject(py)?.unbind().into_any();
+    let latency = latency_ms.into_pyobject(py)?.unbind().into_any();
+    let tuple = PyTuple::new(py, [typed, body, status, req_id, latency])?;
+    Ok(tuple.unbind().into_any())
+}
+
+fn result_with_meta_to_py<T>(
+    py: Python<'_>,
+    result: Result<(T, String, u16, placekit_core::RequestMeta), CoreError>,
+) -> PyResult<Py<PyAny>>
+where
+    T: serde::Serialize,
+{
+    match result {
+        Ok((value, body, status, meta)) => {
+            let typed = match direct_to_py_guarded(py, &value, Some(status))
+                .or_else(|_| dom_to_py_settled(py, &value, Some(status)))
+            {
+                Ok(typed) => typed,
+                Err(DirectFailure::Core(e)) => {
+                    return Err(to_pyerr(py, attach_status(e, status)));
+                }
+                Err(DirectFailure::Python(e)) => return Err(e),
+            };
+            result_meta_tuple(py, typed, body, status, meta.request_id, meta.latency_ms)
+        }
+        Err(e) => Err(to_pyerr(py, e)),
+    }
+}
+
+fn photo_meta_to_py(
+    py: Python<'_>,
+    result: Result<PhotoWithMetaTuple, CoreError>,
+) -> PyResult<Py<PyAny>> {
+    match result {
+        Ok((media, body, status, request_id, latency_ms)) => {
+            let base = photo_to_py(py, Ok((media, body, status)))?;
+            let bound = base.bind(py).cast::<PyTuple>()?;
+            let tag = bound.get_item(0)?.unbind();
+            let first = bound.get_item(1)?.unbind();
+            let second = bound.get_item(2)?.unbind();
+            let status_py = bound.get_item(3)?.unbind();
+            let req_id = request_id
+                .into_pyobject(py)
+                .map_err(|e| photo_conversion_err(py, e, status))?
+                .unbind()
+                .into_any();
+            let latency = latency_ms
+                .into_pyobject(py)
+                .map_err(|e| photo_conversion_err(py, e, status))?
+                .unbind()
+                .into_any();
+            let tuple = PyTuple::new(py, [tag, first, second, status_py, req_id, latency])
+                .map_err(|e| photo_conversion_err(py, e, status))?;
+            Ok(tuple.unbind().into_any())
+        }
+        Err(e) => Err(to_pyerr(py, e)),
+    }
+}
+
 /// Serialize one typed result value under the panic guard
 /// discipline the async path's stored form conversion already
 /// runs (A50-012). A serialization failure returns the same
@@ -2126,6 +2246,7 @@ fn build_core_client(
     base_url: Option<&str>,
     timeout: Option<f64>,
     max_response_bytes: Option<usize>,
+    proxy: Option<&str>,
 ) -> Result<CoreClient, CoreError> {
     let mut builder = CoreClient::builder(api_key);
     if let Some(base_url) = base_url {
@@ -2137,7 +2258,24 @@ fn build_core_client(
     if let Some(max_response_bytes) = max_response_bytes {
         builder = builder.max_response_bytes(max_response_bytes);
     }
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
     builder.build()
+}
+
+fn validate_opt_timeout(timeout: Option<f64>) -> PyResult<Option<std::time::Duration>> {
+    match timeout {
+        None => Ok(None),
+        Some(t) => {
+            if !t.is_finite() || t <= 0.0 || t > MAX_TIMEOUT_SECONDS {
+                return Err(PyValueError::new_err(
+                    "timeout must be a positive, finite number of seconds, at most 3600",
+                ));
+            }
+            Ok(Some(std::time::Duration::from_secs_f64(t)))
+        }
+    }
 }
 
 /// The one timeout cap every layer states, in seconds. The
@@ -2146,22 +2284,13 @@ fn build_core_client(
 /// spelling per layer instead of a bare literal at the check.
 const MAX_TIMEOUT_SECONDS: f64 = 3600.0;
 
-/// The Rust client handle wrapped for Python.
-///
-/// The handle keeps its construction inputs beside the built client
-/// so a forked child can rebuild the client for its own process. A
-/// client built before a fork carries a connection pool whose state
-/// belongs to the parent process and its dead runtime generation.
-/// Reusing it in the child stalls against that state. The first call
-/// under a new process id therefore builds a fresh client from the
-/// retained inputs, and the inherited client is leaked rather than
-/// dropped, like the runtime it belonged with.
 #[pyclass(name = "Client")]
 struct PyClient {
     api_key: String,
     base_url: Option<String>,
     timeout: Option<f64>,
     max_response_bytes: Option<usize>,
+    proxy: Option<String>,
     current: Mutex<(u32, Arc<CoreClient>)>,
 }
 
@@ -2181,6 +2310,7 @@ impl PyClient {
             self.base_url.as_deref(),
             self.timeout,
             self.max_response_bytes,
+            self.proxy.as_deref(),
         )
         .map_err(|e| to_pyerr(py, e))?;
         let rebuilt = Arc::new(client);
@@ -2193,37 +2323,33 @@ impl PyClient {
 #[pymethods]
 impl PyClient {
     #[new]
-    #[pyo3(signature = (api_key, base_url=None, timeout=None, max_response_bytes=None))]
+    #[pyo3(signature = (api_key, base_url=None, timeout=None, max_response_bytes=None, proxy=None))]
     fn new(
         py: Python<'_>,
         api_key: String,
         base_url: Option<String>,
         timeout: Option<f64>,
         max_response_bytes: Option<usize>,
+        proxy: Option<String>,
     ) -> PyResult<Self> {
-        if let Some(timeout) = timeout {
-            // One rule everywhere (R4-04): the same 3600 second cap
-            // the Python wrapper documents, applied here so direct
-            // native consumers get it too. The bound also keeps the
-            // value far from the range where Duration::from_secs_f64
-            // panics (at or above 2^64 seconds), which used to escape
-            // as a PanicException outside the exception hierarchy.
-            if !timeout.is_finite() || timeout <= 0.0 || timeout > MAX_TIMEOUT_SECONDS {
-                return Err(PyValueError::new_err(
-                    "timeout must be a positive, finite number of seconds, at most 3600",
-                ));
-            }
-        }
-        let client = build_core_client(&api_key, base_url.as_deref(), timeout, max_response_bytes)
-            .map_err(|e| match e.kind() {
-                "config" => PyValueError::new_err(e.to_string()),
-                _ => to_pyerr(py, e),
-            })?;
+        let _ = validate_opt_timeout(timeout)?;
+        let client = build_core_client(
+            &api_key,
+            base_url.as_deref(),
+            timeout,
+            max_response_bytes,
+            proxy.as_deref(),
+        )
+        .map_err(|e| match e.kind() {
+            "config" => PyValueError::new_err(e.to_string()),
+            _ => to_pyerr(py, e),
+        })?;
         Ok(Self {
             api_key,
             base_url,
             timeout,
             max_response_bytes,
+            proxy,
             current: Mutex::new((std::process::id(), Arc::new(client))),
         })
     }
@@ -2428,6 +2554,303 @@ impl PyClient {
             CallOutput::Photo(result)
         })
     }
+
+    // -- With-meta & batch endpoints (v0.3.0) ------------------------------
+
+    #[pyo3(signature = (body, fields=None, timeout=None))]
+    fn text_search_with_meta(
+        &self,
+        py: Python<'_>,
+        body: Bound<'_, PyDict>,
+        fields: Option<Vec<String>>,
+        timeout: Option<f64>,
+    ) -> PyResult<Py<PyAny>> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let request: TextSearchRequest = body_to_request(&body)?;
+        let mask = mask_from(py, fields)?;
+        let inner = self.handle(py)?;
+        let result = py.detach(|| {
+            block_on_guarded(async move {
+                inner
+                    .text_search_with_options(&request, mask.as_ref(), call_timeout)
+                    .await
+            })
+        });
+        result_with_meta_to_py(py, result)
+    }
+
+    #[pyo3(signature = (body, fields=None, timeout=None))]
+    fn text_search_with_meta_async(
+        &self,
+        py: Python<'_>,
+        body: Bound<'_, PyDict>,
+        fields: Option<Vec<String>>,
+        timeout: Option<f64>,
+    ) -> PyResult<PyCallHandle> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let request: TextSearchRequest = body_to_request(&body)?;
+        let mask = mask_from(py, fields)?;
+        let inner = self.handle(py)?;
+        start_call(py, async move {
+            let result =
+                run_guarded(inner.text_search_with_options(&request, mask.as_ref(), call_timeout))
+                    .await;
+            stored_json_with_meta(result)
+        })
+    }
+
+    #[pyo3(signature = (body, fields=None, timeout=None))]
+    fn nearby_search_with_meta(
+        &self,
+        py: Python<'_>,
+        body: Bound<'_, PyDict>,
+        fields: Option<Vec<String>>,
+        timeout: Option<f64>,
+    ) -> PyResult<Py<PyAny>> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let request: NearbySearchRequest = body_to_request(&body)?;
+        let mask = mask_from(py, fields)?;
+        let inner = self.handle(py)?;
+        let result = py.detach(|| {
+            block_on_guarded(async move {
+                inner
+                    .nearby_search_with_options(&request, mask.as_ref(), call_timeout)
+                    .await
+            })
+        });
+        result_with_meta_to_py(py, result)
+    }
+
+    #[pyo3(signature = (body, fields=None, timeout=None))]
+    fn nearby_search_with_meta_async(
+        &self,
+        py: Python<'_>,
+        body: Bound<'_, PyDict>,
+        fields: Option<Vec<String>>,
+        timeout: Option<f64>,
+    ) -> PyResult<PyCallHandle> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let request: NearbySearchRequest = body_to_request(&body)?;
+        let mask = mask_from(py, fields)?;
+        let inner = self.handle(py)?;
+        start_call(py, async move {
+            let result = run_guarded(inner.nearby_search_with_options(
+                &request,
+                mask.as_ref(),
+                call_timeout,
+            ))
+            .await;
+            stored_json_with_meta(result)
+        })
+    }
+
+    #[pyo3(signature = (place_id, fields=None, language_code=None, region_code=None, session_token=None, timeout=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn place_details_with_meta(
+        &self,
+        py: Python<'_>,
+        place_id: String,
+        fields: Option<Vec<String>>,
+        language_code: Option<String>,
+        region_code: Option<String>,
+        session_token: Option<String>,
+        timeout: Option<f64>,
+    ) -> PyResult<Py<PyAny>> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let mask = mask_from(py, fields)?;
+        let inner = self.handle(py)?;
+        let result = py.detach(|| {
+            block_on_guarded(async move {
+                inner
+                    .place_details_with_options(
+                        &place_id,
+                        mask.as_ref(),
+                        language_code.as_deref(),
+                        region_code.as_deref(),
+                        session_token.as_deref(),
+                        call_timeout,
+                    )
+                    .await
+            })
+        });
+        result_with_meta_to_py(py, result)
+    }
+
+    #[pyo3(signature = (place_id, fields=None, language_code=None, region_code=None, session_token=None, timeout=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn place_details_with_meta_async(
+        &self,
+        py: Python<'_>,
+        place_id: String,
+        fields: Option<Vec<String>>,
+        language_code: Option<String>,
+        region_code: Option<String>,
+        session_token: Option<String>,
+        timeout: Option<f64>,
+    ) -> PyResult<PyCallHandle> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let mask = mask_from(py, fields)?;
+        let inner = self.handle(py)?;
+        start_call(py, async move {
+            let result = run_guarded(inner.place_details_with_options(
+                &place_id,
+                mask.as_ref(),
+                language_code.as_deref(),
+                region_code.as_deref(),
+                session_token.as_deref(),
+                call_timeout,
+            ))
+            .await;
+            stored_json_with_meta(result)
+        })
+    }
+
+    #[pyo3(signature = (body, fields=None, timeout=None))]
+    fn autocomplete_with_meta(
+        &self,
+        py: Python<'_>,
+        body: Bound<'_, PyDict>,
+        fields: Option<Vec<String>>,
+        timeout: Option<f64>,
+    ) -> PyResult<Py<PyAny>> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let request: AutocompleteRequest = body_to_request(&body)?;
+        let mask = mask_from(py, fields)?;
+        let inner = self.handle(py)?;
+        let result = py.detach(|| {
+            block_on_guarded(async move {
+                inner
+                    .autocomplete_with_options(&request, mask.as_ref(), call_timeout)
+                    .await
+            })
+        });
+        result_with_meta_to_py(py, result)
+    }
+
+    #[pyo3(signature = (body, fields=None, timeout=None))]
+    fn autocomplete_with_meta_async(
+        &self,
+        py: Python<'_>,
+        body: Bound<'_, PyDict>,
+        fields: Option<Vec<String>>,
+        timeout: Option<f64>,
+    ) -> PyResult<PyCallHandle> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let request: AutocompleteRequest = body_to_request(&body)?;
+        let mask = mask_from(py, fields)?;
+        let inner = self.handle(py)?;
+        start_call(py, async move {
+            let result =
+                run_guarded(inner.autocomplete_with_options(&request, mask.as_ref(), call_timeout))
+                    .await;
+            stored_json_with_meta(result)
+        })
+    }
+
+    #[pyo3(signature = (photo_name, max_width_px=None, max_height_px=None, skip_http_redirect=false, timeout=None))]
+    fn place_photo_with_meta(
+        &self,
+        py: Python<'_>,
+        photo_name: String,
+        max_width_px: Option<u32>,
+        max_height_px: Option<u32>,
+        skip_http_redirect: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<Py<PyAny>> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let inner = self.handle(py)?;
+        let result = py.detach(|| {
+            block_on_guarded(async move {
+                inner
+                    .place_photo_with_options(
+                        &photo_name,
+                        max_width_px,
+                        max_height_px,
+                        skip_http_redirect,
+                        call_timeout,
+                    )
+                    .await
+                    .map(|(media, body, status, meta)| {
+                        (media, body, status, meta.request_id, meta.latency_ms)
+                    })
+            })
+        });
+        photo_meta_to_py(py, result)
+    }
+
+    #[pyo3(signature = (photo_name, max_width_px=None, max_height_px=None, skip_http_redirect=false, timeout=None))]
+    fn place_photo_with_meta_async(
+        &self,
+        py: Python<'_>,
+        photo_name: String,
+        max_width_px: Option<u32>,
+        max_height_px: Option<u32>,
+        skip_http_redirect: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<PyCallHandle> {
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let inner = self.handle(py)?;
+        start_call(py, async move {
+            let result = run_guarded(inner.place_photo_with_options(
+                &photo_name,
+                max_width_px,
+                max_height_px,
+                skip_http_redirect,
+                call_timeout,
+            ))
+            .await
+            .map(|(media, body, status, meta)| {
+                (media, body, status, meta.request_id, meta.latency_ms)
+            });
+            CallOutput::PhotoWithMeta(result)
+        })
+    }
+
+    #[pyo3(signature = (items, max_concurrency=4, timeout=None))]
+    fn place_photos_batch(
+        &self,
+        py: Python<'_>,
+        items: Vec<(String, Option<u32>, Option<u32>)>,
+        max_concurrency: usize,
+        timeout: Option<f64>,
+    ) -> PyResult<Vec<Py<PyAny>>> {
+        if max_concurrency == 0 {
+            return Err(PyValueError::new_err("max_concurrency must be at least 1"));
+        }
+        let call_timeout = validate_opt_timeout(timeout)?;
+        let inner = self.handle(py)?;
+        let count = items.len();
+        let outcomes = py.detach(|| {
+            block_on_guarded(async move {
+                use futures_util::stream::StreamExt;
+                let mut indexed: Vec<(usize, Result<PhotoWithMetaTuple, CoreError>)> =
+                    futures_util::stream::iter(items.into_iter().enumerate())
+                        .map(|(idx, (name, w, h))| {
+                            let client = Arc::clone(&inner);
+                            async move {
+                                let res = client
+                                    .place_photo_with_options(&name, w, h, false, call_timeout)
+                                    .await
+                                    .map(|(media, body, status, meta)| {
+                                        (media, body, status, meta.request_id, meta.latency_ms)
+                                    });
+                                (idx, res)
+                            }
+                        })
+                        .buffer_unordered(max_concurrency)
+                        .collect()
+                        .await;
+                indexed.sort_by_key(|(idx, _)| *idx);
+                Ok::<_, CoreError>(indexed)
+            })
+        });
+        let indexed = outcomes.map_err(|e| to_pyerr(py, e))?;
+        let mut out = Vec::with_capacity(count);
+        for (_idx, res) in indexed {
+            out.push(photo_meta_to_py(py, res)?);
+        }
+        Ok(out)
+    }
 }
 
 #[pymodule]
@@ -2446,6 +2869,7 @@ fn _placekit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mask_first_invalid_path, m)?)?;
     m.add_function(wrap_pyfunction!(mask_unique_indices, m)?)?;
     m.add_function(wrap_pyfunction!(mask_sorted_order, m)?)?;
+    m.add_function(wrap_pyfunction!(mask_tier, m)?)?;
     m.add_function(wrap_pyfunction!(models_payload_depth_within_limit, m)?)?;
     Ok(())
 }

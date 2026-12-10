@@ -75,7 +75,7 @@ def test_details_mask_display_name_alone_raises_decode_error(client):
 def test_photo_uri_mode_returns_photo_uri_result(client):
     # The Quickstart passage's mode, asked for with the keyword
     # the guides now name.
-    details = client.place_details(_first_place(client))
+    details = client.place_details(_first_place(client), fields=["id", "photos"])
     photo = details.photos[0]
 
     result = client.place_photo(photo, skip_http_redirect=True)
@@ -89,7 +89,7 @@ def test_photo_default_mode_returns_media(client):
     # The control for the pin above. Without the keyword the same
     # photo downloads as media, so the keyword is what switches
     # the mode and the pin is not vacuous.
-    details = client.place_details(_first_place(client))
+    details = client.place_details(_first_place(client), fields=["id", "photos"])
 
     media = client.place_photo(details.photos[0], max_width_px=800)
 

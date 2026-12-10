@@ -1,4 +1,11 @@
-from .client import AsyncClient, Client
+from .client import (
+    AsyncClient,
+    Client,
+    RequestEvent,
+    RetryPolicy,
+    SessionToken,
+    new_session_token,
+)
 from .exceptions import (
     ApiError,
     AuthenticationError,
@@ -11,7 +18,8 @@ from .exceptions import (
     QuotaError,
     RateLimitError,
 )
-from .fields import FieldMask
+from .fields import FieldMask, mask_tier
+from .legacy import to_legacy_details
 from .models import (
     AccessibilityOptions,
     AddressComponent,
@@ -57,14 +65,20 @@ from .models import (
     TimeZone,
     Viewport,
 )
-from . import address, lang, ranking, types
+from . import address, lang, legacy, ranking, testing, types
 
 __version__: str
 
 __all__ = [
     "AsyncClient",
     "Client",
+    "RequestEvent",
+    "RetryPolicy",
+    "SessionToken",
+    "new_session_token",
     "FieldMask",
+    "mask_tier",
+    "to_legacy_details",
     "ApiError",
     "AuthenticationError",
     "ConfigError",
@@ -120,7 +134,9 @@ __all__ = [
     "Viewport",
     "address",
     "lang",
+    "legacy",
     "ranking",
+    "testing",
     "types",
     "__version__",
 ]

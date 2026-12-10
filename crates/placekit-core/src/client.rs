@@ -43,6 +43,14 @@ const API_KEY_HEADER: &str = "x-goog-api-key";
 const FIELD_MASK_HEADER: &str = "x-goog-fieldmask";
 const USER_AGENT: &str = concat!("placekit/", env!("CARGO_PKG_VERSION"), " (rust core)");
 
+/// Metadata recorded for one HTTP attempt.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RequestMeta {
+    pub status_code: Option<u16>,
+    pub request_id: Option<String>,
+    pub latency_ms: f64,
+}
+
 /// Builder for [`Client`].
 #[derive(Clone)]
 pub struct ClientBuilder {
@@ -50,6 +58,20 @@ pub struct ClientBuilder {
     base_url: String,
     timeout: Duration,
     max_response_bytes: usize,
+    proxy: Option<String>,
+}
+
+fn redacted_proxy_debug(proxy: &Option<String>) -> Option<String> {
+    proxy.as_deref().map(|raw| {
+        if let Ok(mut parsed) = reqwest::Url::parse(raw) {
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let _ = parsed.set_username("redacted");
+                let _ = parsed.set_password(Some("redacted"));
+                return parsed.to_string();
+            }
+        }
+        raw.to_owned()
+    })
 }
 
 // The Debug impls for the builder and the client are written by
@@ -64,6 +86,7 @@ impl std::fmt::Debug for ClientBuilder {
             .field("base_url", &self.base_url)
             .field("timeout", &self.timeout)
             .field("max_response_bytes", &self.max_response_bytes)
+            .field("proxy", &redacted_proxy_debug(&self.proxy))
             .finish()
     }
 }
@@ -89,6 +112,13 @@ impl ClientBuilder {
         self
     }
 
+    /// Explicit HTTP/HTTPS proxy URL. Environment proxy variables are
+    /// always ignored; only a proxy configured here is used.
+    pub fn proxy(mut self, proxy: impl Into<String>) -> Self {
+        self.proxy = Some(proxy.into());
+        self
+    }
+
     /// The API root currently set, as set, before the build time
     /// parsing the built client carries.
     pub fn effective_base_url(&self) -> &str {
@@ -105,13 +135,18 @@ impl ClientBuilder {
         self.max_response_bytes
     }
 
+    /// The explicit proxy URL currently set, if any.
+    pub fn effective_proxy(&self) -> Option<&str> {
+        self.proxy.as_deref()
+    }
+
     /// Build the client. Fails on an empty API key, a key that cannot be
     /// sent as an HTTP header value, a timeout of zero, a response cap
-    /// of zero, or a base URL that does not parse, is not http or https,
-    /// carries credentials, a query string or a fragment, or uses plain
-    /// http for a non-loopback host. It also fails when the HTTP client
-    /// itself cannot be built, which is a configuration failure on the
-    /// same terms (audit A50-097).
+    /// of zero, an invalid proxy URL, or a base URL that does not parse,
+    /// is not http or https, carries credentials, a query string or a
+    /// fragment, or uses plain http for a non-loopback host. It also fails
+    /// when the HTTP client itself cannot be built, which is a configuration
+    /// failure on the same terms (audit A50-097).
     pub fn build(self) -> Result<Client, Error> {
         if self.api_key.trim().is_empty() {
             return Err(Error::config("API key must not be empty"));
@@ -134,7 +169,7 @@ impl ClientBuilder {
             ));
         }
         let base_url = parse_base_url(&self.base_url)?;
-        let http = reqwest::Client::builder()
+        let mut http_builder = reqwest::Client::builder()
             .timeout(self.timeout)
             .no_proxy()
             // Redirects are never followed automatically (R4-05):
@@ -144,7 +179,14 @@ impl ClientBuilder {
             // as an ordinary error response. The photo endpoint, which
             // does redirect, follows them manually in place_photo.
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(USER_AGENT)
+            .user_agent(USER_AGENT);
+        if let Some(raw_proxy) = &self.proxy {
+            let proxy_url = parse_proxy_url(raw_proxy)?;
+            let proxy = reqwest::Proxy::all(proxy_url)
+                .map_err(|e| Error::config(format!("invalid proxy configuration: {e}")))?;
+            http_builder = http_builder.proxy(proxy);
+        }
+        let http = http_builder
             .build()
             .map_err(|e| Error::config(format!("could not build the HTTP client: {e}")))?;
         Ok(Client {
@@ -192,6 +234,7 @@ impl Client {
             base_url: DEFAULT_BASE_URL.to_owned(),
             timeout: DEFAULT_TIMEOUT,
             max_response_bytes: DEFAULT_MAX_RESPONSE_BYTES,
+            proxy: None,
         }
     }
 
@@ -221,6 +264,19 @@ impl Client {
         request: &TextSearchRequest,
         fields: Option<&FieldMask>,
     ) -> Result<(SearchResponse, String, u16), Error> {
+        let (value, body, status, _meta) =
+            self.text_search_with_options(request, fields, None).await?;
+        Ok((value, body, status))
+    }
+
+    /// Text Search with an explicit per-call timeout and response metadata.
+    pub async fn text_search_with_options(
+        &self,
+        request: &TextSearchRequest,
+        fields: Option<&FieldMask>,
+        timeout: Option<Duration>,
+    ) -> Result<(SearchResponse, String, u16, RequestMeta), Error> {
+        validate_call_timeout(timeout)?;
         if request.text_query.trim().is_empty() {
             return Err(Error::config("text_query must not be empty"));
         }
@@ -240,12 +296,15 @@ impl Client {
         }
         let url = format!("{}/places:searchText", self.base_url);
         let mask = fields.unwrap_or_else(|| FieldMask::text_search_default());
-        let builder = self
+        let mut builder = self
             .http
             .post(url)
             .headers(self.headers(Some(mask)))
             .json(request);
-        self.send_with_status(builder).await
+        if let Some(limit) = timeout {
+            builder = builder.timeout(limit);
+        }
+        self.send_with_status_and_meta(builder).await
     }
 
     /// Nearby Search: find places around a location.
@@ -257,6 +316,20 @@ impl Client {
         request: &NearbySearchRequest,
         fields: Option<&FieldMask>,
     ) -> Result<(SearchResponse, String, u16), Error> {
+        let (value, body, status, _meta) = self
+            .nearby_search_with_options(request, fields, None)
+            .await?;
+        Ok((value, body, status))
+    }
+
+    /// Nearby Search with an explicit per-call timeout and response metadata.
+    pub async fn nearby_search_with_options(
+        &self,
+        request: &NearbySearchRequest,
+        fields: Option<&FieldMask>,
+        timeout: Option<Duration>,
+    ) -> Result<(SearchResponse, String, u16, RequestMeta), Error> {
+        validate_call_timeout(timeout)?;
         validate_circle(
             &request.location_restriction.circle,
             "location_restriction circle",
@@ -272,12 +345,15 @@ impl Client {
         }
         let url = format!("{}/places:searchNearby", self.base_url);
         let mask = fields.unwrap_or_else(|| FieldMask::nearby_search_default());
-        let builder = self
+        let mut builder = self
             .http
             .post(url)
             .headers(self.headers(Some(mask)))
             .json(request);
-        self.send_with_status(builder).await
+        if let Some(limit) = timeout {
+            builder = builder.timeout(limit);
+        }
+        self.send_with_status_and_meta(builder).await
     }
 
     /// Place Details for a single place id.
@@ -292,6 +368,30 @@ impl Client {
         region_code: Option<&str>,
         session_token: Option<&str>,
     ) -> Result<(Place, String, u16), Error> {
+        let (place, body, status, _meta) = self
+            .place_details_with_options(
+                place_id,
+                fields,
+                language_code,
+                region_code,
+                session_token,
+                None,
+            )
+            .await?;
+        Ok((place, body, status))
+    }
+
+    /// Place Details with an explicit per-call timeout and response metadata.
+    pub async fn place_details_with_options(
+        &self,
+        place_id: &str,
+        fields: Option<&FieldMask>,
+        language_code: Option<&str>,
+        region_code: Option<&str>,
+        session_token: Option<&str>,
+        timeout: Option<Duration>,
+    ) -> Result<(Place, String, u16, RequestMeta), Error> {
+        validate_call_timeout(timeout)?;
         validate_place_id(place_id)?;
         if let Some(token) = session_token {
             validate_session_token(token)?;
@@ -302,6 +402,9 @@ impl Client {
         let url = format!("{}/places/{}", self.base_url, encode_path_segment(place_id));
         let mask = fields.unwrap_or_else(|| FieldMask::place_details_default());
         let mut builder = self.http.get(url).headers(self.headers(Some(mask)));
+        if let Some(limit) = timeout {
+            builder = builder.timeout(limit);
+        }
         // An empty optional value means "not supplied" and is omitted,
         // not sent as an empty query parameter (R4-23, the query side
         // of the R4-17 body rule).
@@ -322,7 +425,8 @@ impl Client {
         if !query.is_empty() {
             builder = builder.query(&query);
         }
-        let (place, body, status): (Place, String, u16) = self.send_with_status(builder).await?;
+        let (place, body, status, meta): (Place, String, u16, RequestMeta) =
+            self.send_with_status_and_meta(builder).await?;
         // Place Details with any sane field mask always returns an
         // identity. A success body carrying neither an id nor a
         // resource name is the wrong shape entirely, not a real place;
@@ -335,7 +439,7 @@ impl Client {
                 source: None,
             });
         }
-        Ok((place, body, status))
+        Ok((place, body, status, meta))
     }
 
     /// Autocomplete: place and query predictions for partial input.
@@ -349,11 +453,32 @@ impl Client {
         request: &AutocompleteRequest,
         fields: Option<&FieldMask>,
     ) -> Result<(AutocompleteResponse, String, u16), Error> {
+        let (value, body, status, _meta) = self
+            .autocomplete_with_options(request, fields, None)
+            .await?;
+        Ok((value, body, status))
+    }
+
+    /// Autocomplete with an explicit per-call timeout and response metadata.
+    pub async fn autocomplete_with_options(
+        &self,
+        request: &AutocompleteRequest,
+        fields: Option<&FieldMask>,
+        timeout: Option<Duration>,
+    ) -> Result<(AutocompleteResponse, String, u16, RequestMeta), Error> {
+        validate_call_timeout(timeout)?;
         if request.input.trim().is_empty() {
             return Err(Error::config("autocomplete input must not be empty"));
         }
         if let Some(token) = request.session_token.as_deref() {
             validate_session_token(token)?;
+        }
+        if let Some(types) = &request.included_primary_types {
+            if types.len() > 1 && types.iter().any(|t| t == "(cities)" || t == "(regions)") {
+                return Err(Error::config(
+                    "included_primary_types may carry a collection such as (cities) or (regions) only as its sole value",
+                ));
+            }
         }
         if request.location_bias.is_some() && request.location_restriction.is_some() {
             return Err(Error::config(
@@ -380,29 +505,19 @@ impl Client {
             validate_lat_lng(origin, "origin")?;
         }
         let url = format!("{}/places:autocomplete", self.base_url);
-        let builder = self
+        let mut builder = self
             .http
             .post(url)
             .headers(self.headers(fields))
             .json(request);
-        self.send_with_status(builder).await
+        if let Some(limit) = timeout {
+            builder = builder.timeout(limit);
+        }
+        self.send_with_status_and_meta(builder).await
     }
 
     /// Download photo media for a photo resource name returned by other
     /// endpoints (for example `places/{id}/photos/{ref}`).
-    ///
-    /// The media endpoint authenticates with the API key as a query
-    /// parameter rather than the usual header, and at least one of
-    /// `max_width_px` / `max_height_px` must be given (each 1 to 4800).
-    ///
-    /// By default the endpoint redirects to the image and this returns the
-    /// downloaded bytes. With `skip_http_redirect`, the endpoint answers
-    /// with a JSON object instead, and this returns the photo name and its
-    /// short lived URI.
-    ///
-    /// The result rides in a tuple with the JSON body text of the URI
-    /// form (absent for the bytes form) and the HTTP status, on the
-    /// same Round 16 passthrough the JSON endpoints use.
     pub async fn place_photo(
         &self,
         photo_name: &str,
@@ -410,7 +525,30 @@ impl Client {
         max_height_px: Option<u32>,
         skip_http_redirect: bool,
     ) -> Result<(PhotoMedia, Option<String>, u16), Error> {
+        let (media, body, status, _meta) = self
+            .place_photo_with_options(
+                photo_name,
+                max_width_px,
+                max_height_px,
+                skip_http_redirect,
+                None,
+            )
+            .await?;
+        Ok((media, body, status))
+    }
+
+    /// Download photo media with an explicit per-call timeout and response metadata.
+    pub async fn place_photo_with_options(
+        &self,
+        photo_name: &str,
+        max_width_px: Option<u32>,
+        max_height_px: Option<u32>,
+        skip_http_redirect: bool,
+        timeout: Option<Duration>,
+    ) -> Result<(PhotoMedia, Option<String>, u16, RequestMeta), Error> {
+        validate_call_timeout(timeout)?;
         validate_photo_params(photo_name, max_width_px, max_height_px)?;
+        let started = std::time::Instant::now();
         // The photo name is structural (places/{id}/photos/{ref}). Its
         // segments are validated strictly, and each segment is percent
         // encoded as it is interpolated, so no segment can reshape the
@@ -428,10 +566,11 @@ impl Client {
         if skip_http_redirect {
             query.push(("skipHttpRedirect", "true".to_owned()));
         }
-        let response = self.fetch_photo(&url, &query).await?;
+        let response = self.fetch_photo(&url, &query, timeout).await?;
         let status = response.status();
         let content_type = content_type_of(&response);
         let retry_after = retry_after_of(&response);
+        let request_id = request_id_of(response.headers());
         if !status.is_success() {
             // The host that finally answered, after any redirects.
             // When it is not the API host, failures belong to the
@@ -441,7 +580,8 @@ impl Client {
             let final_host = response.url().host_str().map(str::to_owned);
             let mut err = read_error_body(response, status.as_u16(), true)
                 .await
-                .with_retry_after(retry_after);
+                .with_retry_after(retry_after)
+                .with_request_id(request_id);
             let mut notes: Vec<String> = Vec::new();
             let base_host = reqwest::Url::parse(&self.base_url)
                 .ok()
@@ -464,7 +604,7 @@ impl Client {
         if skip_http_redirect {
             let body = self.read_success_text(response, status, true).await?;
             if let Some(err) = envelope_error(status.as_u16(), &body, retry_after) {
-                return Err(err);
+                return Err(err.with_request_id(request_id));
             }
             let media: PhotoMediaJson = decode_typed(&body, status.as_u16())?;
             // The same identity guard Place Details carries (R4-06):
@@ -478,7 +618,12 @@ impl Client {
                     source: None,
                 });
             }
-            return Ok((PhotoMedia::Uri(media), Some(body), status.as_u16()));
+            let meta = RequestMeta {
+                status_code: Some(status.as_u16()),
+                request_id,
+                latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+            };
+            return Ok((PhotoMedia::Uri(media), Some(body), status.as_u16(), meta));
         }
         // The body is read and checked for an error envelope before
         // any content type reasoning. Real error responses carry
@@ -491,7 +636,7 @@ impl Client {
             .await?;
         if let Ok(text) = std::str::from_utf8(&bytes) {
             if let Some(err) = envelope_error(status.as_u16(), text, retry_after) {
-                return Err(err);
+                return Err(err.with_request_id(request_id));
             }
         }
         // A photo body must declare an image content type (R4-06).
@@ -519,6 +664,11 @@ impl Client {
             }
         }
         validate_photo_magic(&bytes, media_type.as_deref(), status.as_u16())?;
+        let meta = RequestMeta {
+            status_code: Some(status.as_u16()),
+            request_id,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
         Ok((
             PhotoMedia::Bytes(PhotoResponse {
                 bytes,
@@ -526,25 +676,15 @@ impl Client {
             }),
             None,
             status.as_u16(),
+            meta,
         ))
     }
 
-    /// Fetch the photo resource, following redirects manually. The
-    /// shared reqwest client never follows redirects on its own
-    /// (R4-05), so this loop is the one place they are followed: at
-    /// most ten hops, each `Location` resolved against the current
-    /// URL and screened before it is followed (R18-A3). The query
-    /// string (which carries the API key) is attached
-    /// to the first request only; a redirect target receives whatever
-    /// its own URL says, never the key (the R4-05 test's wire evidence
-    /// showed reqwest did not forward it either, and here that is by
-    /// construction). Every transport failure goes through the
-    /// redacted mapping (R4-07), because the failing URL embeds the
-    /// key.
     async fn fetch_photo(
         &self,
         url: &str,
         query: &[(&str, String)],
+        timeout: Option<Duration>,
     ) -> Result<reqwest::Response, Error> {
         let mut current = reqwest::Url::parse(url)
             .map_err(|e| Error::config(format!("invalid photo request URL: {e}")))?;
@@ -560,12 +700,11 @@ impl Client {
         let origin = current.clone();
         let mut hops = 0;
         loop {
-            let response = self
-                .http
-                .get(current.clone())
-                .send()
-                .await
-                .map_err(Error::network_redacted)?;
+            let mut req = self.http.get(current.clone());
+            if let Some(limit) = timeout {
+                req = req.timeout(limit);
+            }
+            let response = req.send().await.map_err(Error::network_redacted)?;
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 return Ok(response);
             }
@@ -745,25 +884,34 @@ impl Client {
     /// Every failure keeps both facts it knows, the HTTP status and,
     /// for body read failures, the read error itself. Neither is
     /// silently dropped.
-    async fn send_with_status<T: DeserializeOwned>(
+    async fn send_with_status_and_meta<T: DeserializeOwned>(
         &self,
         builder: reqwest::RequestBuilder,
-    ) -> Result<(T, String, u16), Error> {
+    ) -> Result<(T, String, u16, RequestMeta), Error> {
+        let started = std::time::Instant::now();
         let response = builder.send().await.map_err(Error::network)?;
         let status = response.status();
         let retry_after = retry_after_of(&response);
+        let request_id = request_id_of(response.headers());
         if !status.is_success() {
             return Err(read_error_body(response, status.as_u16(), false)
                 .await
-                .with_retry_after(retry_after));
+                .with_retry_after(retry_after)
+                .with_request_id(request_id));
         }
         let body = self.read_success_text(response, status, false).await?;
         // An error envelope on a success status is an error, exactly
         // as if it had arrived on its own HTTP code.
         if let Some(err) = envelope_error(status.as_u16(), &body, retry_after) {
-            return Err(err);
+            return Err(err.with_request_id(request_id));
         }
-        decode_typed::<T>(&body, status.as_u16()).map(|value| (value, body, status.as_u16()))
+        let value = decode_typed::<T>(&body, status.as_u16())?;
+        let meta = RequestMeta {
+            status_code: Some(status.as_u16()),
+            request_id,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+        Ok((value, body, status.as_u16(), meta))
     }
 }
 
@@ -1265,6 +1413,50 @@ fn content_type_of(response: &reqwest::Response) -> Option<String> {
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned)
+}
+
+fn request_id_of(headers: &HeaderMap) -> Option<String> {
+    for name in ["x-goog-request-id", "x-guploader-uploadid", "x-request-id"] {
+        if let Some(raw) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn validate_call_timeout(timeout: Option<Duration>) -> Result<(), Error> {
+    if let Some(t) = timeout {
+        if t.is_zero() {
+            return Err(Error::config("timeout must be greater than zero"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_proxy_url(raw: &str) -> Result<reqwest::Url, Error> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed != raw || raw.chars().any(char::is_control) {
+        return Err(Error::config(
+            "proxy URL must be a non-empty URL without surrounding whitespace or control characters",
+        ));
+    }
+    let parsed =
+        reqwest::Url::parse(raw).map_err(|e| Error::config(format!("invalid proxy URL: {e}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(Error::config(format!(
+            "proxy scheme must be http or https, got {:?}",
+            parsed.scheme()
+        )));
+    }
+    if parsed.host_str().is_none() || parsed.fragment().is_some() {
+        return Err(Error::config(
+            "proxy URL must include a host and must not carry a fragment",
+        ));
+    }
+    Ok(parsed)
 }
 
 // The redirect and base URL screening family lives in its
@@ -4236,5 +4428,103 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("error body of 262145 bytes"), "{text}");
+    }
+
+    #[test]
+    fn builder_proxy_validates_and_redacts_userinfo() {
+        let builder =
+            Client::builder("secret-key").proxy("http://alice:supersecret@127.0.0.1:8888");
+        assert_eq!(
+            builder.effective_proxy(),
+            Some("http://alice:supersecret@127.0.0.1:8888")
+        );
+        let dbg = format!("{builder:?}");
+        assert!(!dbg.contains("supersecret"), "{dbg}");
+        assert!(!dbg.contains("secret-key"), "{dbg}");
+        assert!(builder.build().is_ok());
+
+        for bad in [
+            "",
+            "ftp://127.0.0.1:8080",
+            "http://proxy.local#frag",
+            " http://127.0.0.1:8080",
+        ] {
+            let err = Client::builder("secret-key")
+                .proxy(bad)
+                .build()
+                .unwrap_err();
+            assert_eq!(err.kind(), "config", "proxy {bad:?}");
+        }
+    }
+
+    #[test]
+    fn request_meta_extracts_request_id_on_success_and_error() {
+        let stub = Stub::start(|req| {
+            let mut resp = if req.path.contains("missing") {
+                stub_json(
+                    404,
+                    r#"{"error":{"code":404,"message":"missing","status":"NOT_FOUND"}}"#,
+                )
+            } else {
+                stub_json(
+                    200,
+                    r#"{"id":"p1","movedPlaceId":"p2","timeZone":{"id":"Australia/Sydney","version":"2026a"}}"#,
+                )
+            };
+            resp.headers
+                .push(("x-goog-request-id".to_owned(), "req-abc-123".to_owned()));
+            resp
+        });
+        let client = stub.client("test-key");
+        let (place, _, status, meta) = block_on(client.place_details_with_options(
+            "p1",
+            None,
+            None,
+            None,
+            None,
+            Some(Duration::from_secs(5)),
+        ))
+        .unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(meta.request_id.as_deref(), Some("req-abc-123"));
+        assert_eq!(place.moved_place_id.as_str(), "p2");
+        let tz = place.time_zone.as_ref().unwrap();
+        assert_eq!(tz.id.as_str(), "Australia/Sydney");
+        assert_eq!(tz.version.as_str(), "2026a");
+
+        let err =
+            block_on(client.place_details_with_options("missing", None, None, None, None, None))
+                .unwrap_err();
+        assert_eq!(err.request_id(), Some("req-abc-123"));
+    }
+
+    #[test]
+    fn autocomplete_rejects_mixed_cities_collection_and_zero_timeout() {
+        let client = Client::builder("test-key")
+            .base_url("http://127.0.0.1:9")
+            .build()
+            .unwrap();
+        let req = AutocompleteRequest {
+            input: "Sydney".to_owned(),
+            included_primary_types: Some(vec!["(cities)".to_owned(), "cafe".to_owned()]),
+            ..Default::default()
+        };
+        let err = poll_once(client.autocomplete_with_options(&req, None, None))
+            .expect("must reject locally")
+            .unwrap_err();
+        assert_eq!(err.kind(), "config");
+
+        let ok_req = AutocompleteRequest {
+            input: "Sydney".to_owned(),
+            ..Default::default()
+        };
+        let err = poll_once(client.autocomplete_with_options(
+            &ok_req,
+            None,
+            Some(Duration::from_secs(0)),
+        ))
+        .expect("must reject zero timeout locally")
+        .unwrap_err();
+        assert_eq!(err.kind(), "config");
     }
 }

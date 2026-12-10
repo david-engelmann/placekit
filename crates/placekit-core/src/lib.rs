@@ -24,10 +24,11 @@ pub(crate) mod screening;
 // the module map groups them by endpoint and concern.
 pub use address::ComponentData;
 pub use client::{
-    Client, ClientBuilder, DEFAULT_BASE_URL, DEFAULT_MAX_RESPONSE_BYTES, DEFAULT_TIMEOUT,
+    Client, ClientBuilder, RequestMeta, DEFAULT_BASE_URL, DEFAULT_MAX_RESPONSE_BYTES,
+    DEFAULT_TIMEOUT,
 };
 pub use errors::{ApiError, Error, FieldViolation, QuotaViolation};
-pub use mask::FieldMask;
+pub use mask::{BillingTier, EndpointKind, FieldMask};
 
 /// Builders shared by the crate's test modules, so a shape two
 /// batteries depend on is written once and cannot drift between

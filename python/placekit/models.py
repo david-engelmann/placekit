@@ -1688,13 +1688,10 @@ class AccessibilityOptions:
 
 @dataclass(frozen=True, slots=True)
 class TimeZone:
-    """The time zone of a place.
-
-    Only the id is typed. The IANA database version the API reports
-    beside it is version metadata and stays in ``Place.raw``.
-    """
+    """The time zone of a place."""
 
     id: str = ""
+    version: Optional[str] = None
     raw: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     @classmethod
@@ -1704,7 +1701,9 @@ class TimeZone:
     ) -> "TimeZone":
         data, raw = _prepare(data, raw, "TimeZone")
         return cls(
-            id=_as_str(_read_or(data, "id", "", "TimeZone"), "TimeZone", "id"), raw=raw
+            id=_as_str(_read_or(data, "id", "", "TimeZone"), "TimeZone", "id"),
+            version=_as_str(_read(data, "version", "TimeZone"), "TimeZone", "version"),
+            raw=raw,
         )
 
 
@@ -2265,6 +2264,12 @@ class Place:
         """Alias for ``opening_hours`` under its wire name,
         ``regularOpeningHours``."""
         return self.opening_hours
+
+    def to_legacy_details(self) -> dict[str, Any]:
+        """Convert this place into a legacy Place Details ``result`` dict."""
+        from .legacy import to_legacy_details
+
+        return to_legacy_details(self)
 
     @classmethod
     @_rooted_decode

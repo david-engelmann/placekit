@@ -9,10 +9,15 @@ to use inside an event loop. Methods return the typed models in
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+import inspect
 import json
 import math
 import os
+import random
 import struct
+import time
+import uuid
 import weakref
 from collections.abc import Mapping, Sequence
 from typing import Any, Callable, Iterable, NoReturn, Optional
@@ -22,6 +27,9 @@ from ._placekit import PlacesError as _CorePlacesError
 from .exceptions import ConfigError, DecodeError, PlacesError, raise_translated
 from .fields import (
     FieldsLike,
+    NEARBY_SEARCH_FIELDS,
+    PLACE_DETAILS_FIELDS,
+    TEXT_SEARCH_FIELDS,
     normalize_fields,
 )
 from ._guarded import (
@@ -44,7 +52,160 @@ from .models import (
     _owned_decode,
 )
 
-__all__ = ["AsyncClient", "Client"]
+__all__ = [
+    "AsyncClient",
+    "Client",
+    "RequestEvent",
+    "RetryPolicy",
+    "SessionToken",
+    "new_session_token",
+]
+
+_DEFAULT_ENDPOINT_MASKS: dict[str, tuple[str, ...]] = {
+    "text_search": TEXT_SEARCH_FIELDS,
+    "nearby_search": NEARBY_SEARCH_FIELDS,
+    "place_details": PLACE_DETAILS_FIELDS,
+}
+
+
+@dataclass(frozen=True, slots=True)
+class RequestEvent:
+    """Telemetry snapshot reported to ``on_request`` for one request attempt.
+
+    Never carries API keys or credentials.
+    """
+
+    endpoint: str
+    field_mask: Optional[str]
+    status: Optional[int]
+    google_status: Optional[str]
+    latency_ms: float
+    request_id: Optional[str]
+    attempt: int = 1
+    error: Optional[PlacesError] = None
+
+
+@dataclass(frozen=True, slots=True)
+class RetryPolicy:
+    """Opt-in retry configuration for retryable ``PlacesError`` responses."""
+
+    max_retries: int = 3
+    initial_backoff: float = 0.5
+    max_backoff: float = 10.0
+    multiplier: float = 2.0
+    jitter: bool = True
+    respect_retry_after: bool = True
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.max_retries, bool)
+            or not isinstance(self.max_retries, int)
+            or self.max_retries < 0
+            or self.max_retries > 20
+        ):
+            raise ConfigError(
+                "max_retries must be an integer between 0 and 20",
+                context="RetryPolicy",
+            )
+        for name, value in (
+            ("initial_backoff", self.initial_backoff),
+            ("max_backoff", self.max_backoff),
+            ("multiplier", self.multiplier),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ConfigError(
+                    f"{name} must be a finite number",
+                    context="RetryPolicy",
+                )
+        if self.initial_backoff < 0:
+            raise ConfigError(
+                "initial_backoff must be non-negative",
+                context="RetryPolicy",
+            )
+        if self.max_backoff < self.initial_backoff:
+            raise ConfigError(
+                "max_backoff must be at least initial_backoff",
+                context="RetryPolicy",
+            )
+        if self.multiplier < 1.0:
+            raise ConfigError(
+                "multiplier must be at least 1.0",
+                context="RetryPolicy",
+            )
+        if not isinstance(self.jitter, bool):
+            raise ConfigError("jitter must be a bool", context="RetryPolicy")
+        if not isinstance(self.respect_retry_after, bool):
+            raise ConfigError(
+                "respect_retry_after must be a bool",
+                context="RetryPolicy",
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class SessionToken:
+    """Typed billing session token shared across autocomplete and place_details."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        _validate_code_string("session_token", self.value)
+        if not self.value.strip():
+            raise ConfigError(
+                "session_token must not be empty",
+                context="SessionToken",
+            )
+
+    def __str__(self) -> str:
+        return self.value
+
+    @classmethod
+    def generate(cls) -> "SessionToken":
+        """Create a fresh random UUIDv4 session token."""
+        return cls(str(uuid.uuid4()))
+
+
+def new_session_token() -> SessionToken:
+    """Create a fresh ``SessionToken`` for one autocomplete session."""
+    return SessionToken.generate()
+
+
+def _effective_field_mask(
+    endpoint: str, fields_list: Optional[list[str]]
+) -> Optional[str]:
+    if fields_list is not None:
+        return ",".join(fields_list)
+    default_fields = _DEFAULT_ENDPOINT_MASKS.get(endpoint)
+    if default_fields is not None:
+        return ",".join(default_fields)
+    return None
+
+
+def _coerce_session_token(
+    value: Optional[str | SessionToken],
+) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, SessionToken):
+        return _validate_code_string("session_token", value.value)
+    return _validate_code_string("session_token", value)
+
+
+def _retry_delay_seconds(
+    policy: RetryPolicy, exc: PlacesError, attempt: int
+) -> float:
+    if policy.respect_retry_after and exc.retry_after is not None:
+        return max(0.0, float(exc.retry_after))
+    base = min(
+        float(policy.initial_backoff) * (float(policy.multiplier) ** (attempt - 1)),
+        float(policy.max_backoff),
+    )
+    if policy.jitter and base > 0:
+        return random.uniform(0.5 * base, base)
+    return base
 
 
 def _guarded_repr(value: Any) -> tuple[str, Optional[Exception]]:
@@ -602,6 +763,11 @@ class _Base:
         base_url: Optional[str] = None,
         timeout: Optional[float] = None,
         max_response_bytes: Optional[int] = None,
+        language: Optional[str] = None,
+        region: Optional[str] = None,
+        proxy: Optional[str] = None,
+        retry: Optional[RetryPolicy] = None,
+        on_request: Optional[Callable[[RequestEvent], Any]] = None,
     ) -> None:
         # A key left unpassed falls back to the environment, so a
         # caller can keep the key out of source code entirely. The
@@ -701,6 +867,17 @@ class _Base:
                         "max_response_bytes must be a positive int, "
                         f"got {_safe_repr(max_response_bytes)}"
                     )
+            language = _validate_code_string("language", language)
+            region = _validate_code_string("region", region)
+            proxy = _validate_code_string("proxy", proxy)
+            if retry is not None and not isinstance(retry, RetryPolicy):
+                raise ConfigError(
+                    f"retry must be a RetryPolicy or None, got {_safe_repr(retry)}"
+                )
+            if on_request is not None and not callable(on_request):
+                raise ConfigError(
+                    f"on_request must be callable or None, got {_safe_repr(on_request)}"
+                )
         except ConfigError as exc:
             # The plain refusals above carry no context of their own;
             # annotate the seat in place, the same posture the method
@@ -714,9 +891,13 @@ class _Base:
                 "client construction", exc
             ) from exc
         self._closed = False
+        self._default_language = language
+        self._default_region = region
+        self._retry = retry
+        self._on_request = on_request
         try:
             self._inner = _placekit.Client(
-                api_key, base_url, timeout, max_response_bytes
+                api_key, base_url, timeout, max_response_bytes, proxy
             )
         except _CorePlacesError as exc:
             raise_translated(exc, "client construction")
@@ -821,11 +1002,13 @@ class _Base:
             context=context,
         )
 
-    @staticmethod
-    def _check_no_running_loop(context: str) -> None:
+    def _check_no_running_loop(self, context: str) -> None:
         """A sync call inside a running event loop would freeze the
-        whole loop for the request duration; refuse and point at
+        whole loop for the request duration unless opted in via
+        ``allow_in_event_loop=True``; otherwise refuse and point at
         AsyncClient instead (RC-13)."""
+        if getattr(self, "_allow_in_event_loop", False):
+            return
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -835,6 +1018,179 @@ class _Base:
             "loop; use AsyncClient inside async code",
             context=context,
         )
+
+    @staticmethod
+    def _validate_positive_timeout(
+        timeout: Optional[float], context: str
+    ) -> Optional[float]:
+        if timeout is None:
+            return None
+        try:
+            converted = _Base._validate_float_range(
+                "timeout",
+                timeout,
+                0.0,
+                float(_MAX_TIMEOUT_SECONDS),
+            )
+        except ConfigError as exc:
+            raise _Base._with_context(exc, context)
+        if converted is not None and converted <= 0.0:
+            raise ConfigError(
+                "timeout must be greater than 0, "
+                f"got {_safe_repr(timeout)}",
+                context=context,
+            )
+        return converted
+
+    def _emit_sync_hook(self, event: RequestEvent) -> None:
+        if self._on_request is not None:
+            self._on_request(event)
+
+    async def _emit_async_hook(self, event: RequestEvent) -> None:
+        if self._on_request is not None:
+            res = self._on_request(event)
+            if inspect.isawaitable(res):
+                await res
+
+    def _run_sync_call(
+        self,
+        endpoint: str,
+        field_mask: Optional[str],
+        context: str,
+        call: Callable[[], Any],
+    ) -> Any:
+        retry = self._retry
+        max_attempts = 1 + retry.max_retries if retry is not None else 1
+        attempt = 0
+        while True:
+            attempt += 1
+            t0 = time.monotonic()
+            try:
+                result = call()
+            except _CorePlacesError as exc:
+                latency_ms = (time.monotonic() - t0) * 1000.0
+                try:
+                    raise_translated(exc, context)
+                except PlacesError as translated:
+                    self._emit_sync_hook(
+                        RequestEvent(
+                            endpoint=endpoint,
+                            field_mask=field_mask,
+                            status=translated.status_code,
+                            google_status=translated.google_status,
+                            latency_ms=latency_ms,
+                            request_id=translated.request_id,
+                            attempt=attempt,
+                            error=translated,
+                        )
+                    )
+                    if retry is not None and attempt < max_attempts and translated.retryable:
+                        delay = _retry_delay_seconds(retry, translated, attempt)
+                        if delay > 0:
+                            time.sleep(delay)
+                        continue
+                    raise
+            if isinstance(result, tuple) and len(result) == 5:
+                typed, body_text, status, request_id, latency_ms = result
+                self._emit_sync_hook(
+                    RequestEvent(
+                        endpoint=endpoint,
+                        field_mask=field_mask,
+                        status=status,
+                        google_status=None,
+                        latency_ms=latency_ms,
+                        request_id=request_id,
+                        attempt=attempt,
+                        error=None,
+                    )
+                )
+                return (typed, body_text, status)
+            if isinstance(result, tuple) and len(result) == 6:
+                tag, first, second, status, request_id, latency_ms = result
+                self._emit_sync_hook(
+                    RequestEvent(
+                        endpoint=endpoint,
+                        field_mask=field_mask,
+                        status=status,
+                        google_status=None,
+                        latency_ms=latency_ms,
+                        request_id=request_id,
+                        attempt=attempt,
+                        error=None,
+                    )
+                )
+                return (tag, first, second, status)
+            return result
+
+    async def _run_async_call(
+        self,
+        endpoint: str,
+        field_mask: Optional[str],
+        context: str,
+        start_call: Callable[[], Any],
+    ) -> Any:
+        retry = self._retry
+        max_attempts = 1 + retry.max_retries if retry is not None else 1
+        attempt = 0
+        while True:
+            attempt += 1
+            t0 = time.monotonic()
+            try:
+                result = await _await_native(start_call())
+            except _CorePlacesError as exc:
+                latency_ms = (time.monotonic() - t0) * 1000.0
+                try:
+                    raise_translated(exc, context)
+                except PlacesError as translated:
+                    await self._emit_async_hook(
+                        RequestEvent(
+                            endpoint=endpoint,
+                            field_mask=field_mask,
+                            status=translated.status_code,
+                            google_status=translated.google_status,
+                            latency_ms=latency_ms,
+                            request_id=translated.request_id,
+                            attempt=attempt,
+                            error=translated,
+                        )
+                    )
+                    if retry is not None and attempt < max_attempts and translated.retryable:
+                        delay = _retry_delay_seconds(retry, translated, attempt)
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                        continue
+                    raise
+            if isinstance(result, tuple) and len(result) == 5:
+                typed, body_text, status, request_id, latency_ms = result
+                await self._emit_async_hook(
+                    RequestEvent(
+                        endpoint=endpoint,
+                        field_mask=field_mask,
+                        status=status,
+                        google_status=None,
+                        latency_ms=latency_ms,
+                        request_id=request_id,
+                        attempt=attempt,
+                        error=None,
+                    )
+                )
+                return (typed, body_text, status)
+            if isinstance(result, tuple) and len(result) == 6:
+                tag, first, second, status, request_id, latency_ms = result
+                await self._emit_async_hook(
+                    RequestEvent(
+                        endpoint=endpoint,
+                        field_mask=field_mask,
+                        status=status,
+                        google_status=None,
+                        latency_ms=latency_ms,
+                        request_id=request_id,
+                        attempt=attempt,
+                        error=None,
+                    )
+                )
+                return (tag, first, second, status)
+            return result
 
     @staticmethod
     def _require_str(name: str, value: Any, context: str) -> str:
@@ -1300,7 +1656,7 @@ class _Base:
         *,
         language: Optional[str],
         region: Optional[str],
-        session_token: Optional[str],
+        session_token: Optional[str | SessionToken],
         included_region_codes: Optional[Iterable[str]],
         include_query_predictions: Optional[bool],
         location_bias: Optional[Mapping[str, Any]],
@@ -1339,9 +1695,7 @@ class _Base:
                 "input": input_text,
                 "languageCode": _validate_code_string("language", language),
                 "regionCode": _validate_code_string("region", region),
-                "sessionToken": _validate_code_string(
-                    "session_token", session_token
-                ),
+                "sessionToken": _coerce_session_token(session_token),
                 "includedRegionCodes": _string_list(
                     "included_region_codes", included_region_codes
                 ),
@@ -1407,6 +1761,39 @@ class Client(_Base):
     load under subinterpreters.
     """
 
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        *,
+        base_url: Optional[str] = None,
+        timeout: Optional[float] = None,
+        max_response_bytes: Optional[int] = None,
+        language: Optional[str] = None,
+        region: Optional[str] = None,
+        proxy: Optional[str] = None,
+        retry: Optional[RetryPolicy] = None,
+        on_request: Optional[Callable[[RequestEvent], Any]] = None,
+        allow_in_event_loop: bool = False,
+    ) -> None:
+        if not isinstance(allow_in_event_loop, bool):
+            raise ConfigError(
+                "allow_in_event_loop must be a bool, "
+                f"got {_safe_repr(allow_in_event_loop)}",
+                context="client construction",
+            )
+        super().__init__(
+            api_key,
+            base_url=base_url,
+            timeout=timeout,
+            max_response_bytes=max_response_bytes,
+            language=language,
+            region=region,
+            proxy=proxy,
+            retry=retry,
+            on_request=on_request,
+        )
+        self._allow_in_event_loop = allow_in_event_loop
+
     def text_search(
         self,
         query: str,
@@ -1429,6 +1816,7 @@ class Client(_Base):
         routing_parameters: Optional[Mapping[str, Any]] = None,
         include_pure_service_area_businesses: Optional[bool] = None,
         include_future_opening_businesses: Optional[bool] = None,
+        timeout: Optional[float] = None,
     ) -> TextSearchResult:
         """Search for places matching a free-form query.
 
@@ -1443,17 +1831,20 @@ class Client(_Base):
         latitude and longitude mapping. The dict shaped parameters
         (``location_bias``, ``location_restriction``, ``ev_options``,
         ``search_along_route`` and ``routing_parameters``) accept any
-        mapping, not only a dict.
+        mapping, not only a dict. ``timeout`` overrides the client
+        timeout for this call in seconds.
         """
         inner = self._ensure_open("text_search")
         self._check_no_running_loop("text_search")
         try:
             self._require_str("query", query, "text_search")
+            eff_language = self._default_language if language is None else language
+            eff_region = self._default_region if region is None else region
             body = self._text_search_body(
                 query,
                 page_token=page_token,
-                language=language,
-                region=region,
+                language=eff_language,
+                region=eff_region,
                 rank_preference=rank_preference,
                 open_now=open_now,
                 price_levels=price_levels,
@@ -1472,14 +1863,17 @@ class Client(_Base):
                 include_future_opening_businesses=include_future_opening_businesses,
             )
             fields_list = normalize_fields(fields)
+            call_timeout = self._validate_positive_timeout(timeout, "text_search")
         except ConfigError as exc:
             raise self._with_context(exc, "text_search")
         except Exception as exc:
             raise self._invalid_arguments("text_search", exc) from exc
-        try:
-            data = inner.text_search(body, fields_list)
-        except _CorePlacesError as exc:
-            raise_translated(exc, "text_search")
+        data = self._run_sync_call(
+            "text_search",
+            _effective_field_mask("text_search", fields_list),
+            "text_search",
+            lambda: inner.text_search_with_meta(body, fields_list, call_timeout),
+        )
         return self._convert_body(TextSearchResult.from_api, data, "text_search")
 
     def nearby_search(
@@ -1498,6 +1892,7 @@ class Client(_Base):
         excluded_primary_types: Optional[Iterable[str]] = None,
         routing_parameters: Optional[Mapping[str, Any]] = None,
         include_future_opening_businesses: Optional[bool] = None,
+        timeout: Optional[float] = None,
     ) -> NearbySearchResult:
         """Search for places around ``location`` within ``radius_m`` meters.
 
@@ -1510,18 +1905,21 @@ class Client(_Base):
         a longer list raises ``ConfigError`` before any request.
         ``routing_parameters`` accepts any mapping, and its
         ``origin`` takes the same coordinate shapes as ``location``.
+        ``timeout`` overrides the client timeout for this call in seconds.
         """
         inner = self._ensure_open("nearby_search")
         self._check_no_running_loop("nearby_search")
         try:
+            eff_language = self._default_language if language is None else language
+            eff_region = self._default_region if region is None else region
             body = self._nearby_search_body(
                 location,
                 radius_m,
                 included_types=included_types,
                 excluded_types=excluded_types,
                 max_results=max_results,
-                language=language,
-                region=region,
+                language=eff_language,
+                region=eff_region,
                 rank_preference=rank_preference,
                 included_primary_types=included_primary_types,
                 excluded_primary_types=excluded_primary_types,
@@ -1529,14 +1927,17 @@ class Client(_Base):
                 include_future_opening_businesses=include_future_opening_businesses,
             )
             fields_list = normalize_fields(fields)
+            call_timeout = self._validate_positive_timeout(timeout, "nearby_search")
         except ConfigError as exc:
             raise self._with_context(exc, "nearby_search")
         except Exception as exc:
             raise self._invalid_arguments("nearby_search", exc) from exc
-        try:
-            data = inner.nearby_search(body, fields_list)
-        except _CorePlacesError as exc:
-            raise_translated(exc, "nearby_search")
+        data = self._run_sync_call(
+            "nearby_search",
+            _effective_field_mask("nearby_search", fields_list),
+            "nearby_search",
+            lambda: inner.nearby_search_with_meta(body, fields_list, call_timeout),
+        )
         return self._convert_body(NearbySearchResult.from_api, data, "nearby_search")
 
     def place_details(
@@ -1546,7 +1947,8 @@ class Client(_Base):
         fields: FieldsLike = None,
         language: Optional[str] = None,
         region: Optional[str] = None,
-        session_token: Optional[str] = None,
+        session_token: Optional[str | SessionToken] = None,
+        timeout: Optional[float] = None,
     ) -> Place:
         """Fetch full details for one place id.
 
@@ -1577,27 +1979,49 @@ class Client(_Base):
         except Exception as exc:
             raise self._invalid_arguments("place_details", exc) from exc
         try:
-            language = _validate_code_string("language", language)
-            region = _validate_code_string("region", region)
-            session_token = _validate_code_string(
-                "session_token", session_token
+            eff_language = _validate_code_string(
+                "language", self._default_language if language is None else language
             )
+            eff_region = _validate_code_string(
+                "region", self._default_region if region is None else region
+            )
+            resolved_token = _coerce_session_token(session_token)
             fields_list = normalize_fields(fields)
+            call_timeout = self._validate_positive_timeout(timeout, context)
         except ConfigError as exc:
             raise self._with_context(exc, context)
         except Exception as exc:
             raise self._invalid_arguments(context, exc) from exc
-        try:
-            data = inner.place_details(
+        data = self._run_sync_call(
+            "place_details",
+            _effective_field_mask("place_details", fields_list),
+            context,
+            lambda: inner.place_details_with_meta(
                 resolved_id,
                 fields_list,
-                language,
-                region,
-                session_token,
-            )
-        except _CorePlacesError as exc:
-            raise_translated(exc, context)
+                eff_language,
+                eff_region,
+                resolved_token,
+                call_timeout,
+            ),
+        )
         return self._convert_body(Place.from_api, data, context)
+
+    def current_place_id(
+        self,
+        place_id: str | Place | PlacePrediction,
+        *,
+        timeout: Optional[float] = None,
+    ) -> str:
+        """Resolve a place id to its canonical active id via an IDs-Only lookup.
+
+        Requests only ``id`` and ``movedPlaceId``, returning
+        ``place.moved_place_id`` when present and ``place.id`` otherwise.
+        """
+        place = self.place_details(
+            place_id, fields=("id", "movedPlaceId"), timeout=timeout
+        )
+        return place.moved_place_id or place.id
 
     def autocomplete(
         self,
@@ -1606,7 +2030,7 @@ class Client(_Base):
         fields: FieldsLike = None,
         language: Optional[str] = None,
         region: Optional[str] = None,
-        session_token: Optional[str] = None,
+        session_token: Optional[str | SessionToken] = None,
         included_region_codes: Optional[Iterable[str]] = None,
         include_query_predictions: Optional[bool] = None,
         location_bias: Optional[Mapping[str, Any]] = None,
@@ -1618,6 +2042,7 @@ class Client(_Base):
         included_primary_types: Optional[Iterable[str]] = None,
         include_pure_service_area_businesses: Optional[bool] = None,
         include_future_opening_businesses: Optional[bool] = None,
+        timeout: Optional[float] = None,
     ) -> AutocompleteResult:
         """Get place predictions for partial input text.
 
@@ -1634,15 +2059,18 @@ class Client(_Base):
         mask is optional on this endpoint. Unlike the search and
         details calls it has no curated default, so omitting it
         sends no field mask and the API default field set governs.
+        ``timeout`` overrides the client timeout for this call in seconds.
         """
         inner = self._ensure_open("autocomplete")
         self._check_no_running_loop("autocomplete")
         try:
             self._require_str("input_text", input_text, "autocomplete")
+            eff_language = self._default_language if language is None else language
+            eff_region = self._default_region if region is None else region
             body = self._autocomplete_body(
                 input_text,
-                language=language,
-                region=region,
+                language=eff_language,
+                region=eff_region,
                 session_token=session_token,
                 included_region_codes=included_region_codes,
                 include_query_predictions=include_query_predictions,
@@ -1657,14 +2085,17 @@ class Client(_Base):
                 include_future_opening_businesses=include_future_opening_businesses,
             )
             fields_list = normalize_fields(fields)
+            call_timeout = self._validate_positive_timeout(timeout, "autocomplete")
         except ConfigError as exc:
             raise self._with_context(exc, "autocomplete")
         except Exception as exc:
             raise self._invalid_arguments("autocomplete", exc) from exc
-        try:
-            data = inner.autocomplete(body, fields_list)
-        except _CorePlacesError as exc:
-            raise_translated(exc, "autocomplete")
+        data = self._run_sync_call(
+            "autocomplete",
+            _effective_field_mask("autocomplete", fields_list),
+            "autocomplete",
+            lambda: inner.autocomplete_with_meta(body, fields_list, call_timeout),
+        )
         return self._convert_body(AutocompleteResult.from_api, data, "autocomplete")
 
     def place_photo(
@@ -1674,6 +2105,7 @@ class Client(_Base):
         max_width_px: Optional[int] = None,
         max_height_px: Optional[int] = None,
         skip_http_redirect: bool = False,
+        timeout: Optional[float] = None,
     ) -> PhotoMedia | PhotoUriResult:
         """Download a photo by its resource name.
 
@@ -1698,7 +2130,8 @@ class Client(_Base):
         JSON form the endpoint returned preserved on its ``raw``.
         The redirect behaviour is the same for both argument
         shapes, and a URI form result carries the photo name on
-        its ``name`` attribute.
+        its ``name`` attribute. ``timeout`` overrides the client timeout
+        for this call in seconds.
         """
         inner = self._ensure_open("place_photo")
         self._check_no_running_loop("place_photo")
@@ -1711,16 +2144,19 @@ class Client(_Base):
             width, height = self._validate_photo_args(
                 name, width, height, skip_http_redirect, context
             )
+            call_timeout = self._validate_positive_timeout(timeout, context)
         except ConfigError as exc:
             raise self._with_context(exc, "place_photo")
         except Exception as exc:
             raise self._invalid_arguments("place_photo", exc) from exc
-        try:
-            tagged = inner.place_photo(
-                name, width, height, skip_http_redirect
-            )
-        except _CorePlacesError as exc:
-            raise_translated(exc, context)
+        tagged = self._run_sync_call(
+            "place_photo",
+            None,
+            context,
+            lambda: inner.place_photo_with_meta(
+                name, width, height, skip_http_redirect, call_timeout
+            ),
+        )
         try:
             status = tagged[3]
         except IndexError:
@@ -1730,6 +2166,110 @@ class Client(_Base):
             # shape into the conversion DecodeError (audit A50-226).
             return self._convert(_photo_result, tagged, context)
         return self._convert(_photo_result, tagged, context, status=status)
+
+    def place_photo_uri(
+        self,
+        photo_name: str | Photo,
+        *,
+        max_width_px: Optional[int] = None,
+        max_height_px: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> PhotoUriResult:
+        """Resolve a photo reference to its temporary URI without downloading bytes."""
+        result = self.place_photo(
+            photo_name,
+            max_width_px=max_width_px,
+            max_height_px=max_height_px,
+            skip_http_redirect=True,
+            timeout=timeout,
+        )
+        if not isinstance(result, PhotoUriResult):
+            raise DecodeError(
+                f"expected PhotoUriResult from place_photo_uri, got {type(result).__name__}",
+                context="place_photo_uri",
+            )
+        return result
+
+    def place_photos(
+        self,
+        photos: Iterable[str | Photo],
+        *,
+        max_width_px: Optional[int] = None,
+        max_height_px: Optional[int] = None,
+        max_concurrency: int = 4,
+        timeout: Optional[float] = None,
+    ) -> list[PhotoMedia]:
+        """Download multiple photos concurrently under a bounded concurrency limit."""
+        inner = self._ensure_open("place_photos")
+        self._check_no_running_loop("place_photos")
+        try:
+            if isinstance(photos, (str, bytes)):
+                rendered, detonation = _guarded_repr(photos)
+                _refuse(
+                    f"photos must be an iterable of Photo or str, got {rendered}",
+                    detonation,
+                )
+            concurrency = self._validate_int_range(
+                "max_concurrency", max_concurrency, 1, 32
+            )
+            assert concurrency is not None
+            call_timeout = self._validate_positive_timeout(timeout, "place_photos")
+            photo_list = _materialize_bounded(
+                "photos", photos, MAX_MATERIALIZED_ITEMS
+            )
+            items: list[tuple[str, Optional[int], Optional[int]]] = []
+            for item in photo_list:
+                name, width, height = self._resolve_photo_args(
+                    item, max_width_px, max_height_px
+                )
+                name = _validate_code_string("photo_name", name)
+                width, height = self._validate_photo_args(
+                    name, width, height, False, "place_photos"
+                )
+                assert name is not None
+                items.append((name, width, height))
+        except ConfigError as exc:
+            raise self._with_context(exc, "place_photos")
+        except Exception as exc:
+            raise self._invalid_arguments("place_photos", exc) from exc
+        if not items:
+            return []
+        raw_results = self._run_sync_call(
+            "place_photo",
+            None,
+            "place_photos",
+            lambda: inner.place_photos_batch(items, concurrency, call_timeout),
+        )
+        out: list[PhotoMedia] = []
+        for idx, entry in enumerate(raw_results):
+            name = items[idx][0]
+            context = f"place_photos name={name}"
+            if isinstance(entry, tuple) and len(entry) == 6:
+                tag, first, second, status, request_id, latency_ms = entry
+                self._emit_sync_hook(
+                    RequestEvent(
+                        endpoint="place_photo",
+                        field_mask=None,
+                        status=status,
+                        google_status=None,
+                        latency_ms=latency_ms,
+                        request_id=request_id,
+                        attempt=1,
+                        error=None,
+                    )
+                )
+                media = self._convert(
+                    _photo_result, (tag, first, second, status), context, status=status
+                )
+            else:
+                media = self._convert(_photo_result, entry, context)
+            if not isinstance(media, PhotoMedia):
+                raise DecodeError(
+                    f"expected PhotoMedia from place_photos, got {type(media).__name__}",
+                    context=context,
+                )
+            out.append(media)
+        return out
 
     def __enter__(self) -> "Client":
         return self
@@ -1942,6 +2482,7 @@ class AsyncClient(_Base):
         routing_parameters: Optional[Mapping[str, Any]] = None,
         include_pure_service_area_businesses: Optional[bool] = None,
         include_future_opening_businesses: Optional[bool] = None,
+        timeout: Optional[float] = None,
     ) -> TextSearchResult:
         """Async version of ``Client.text_search``.
 
@@ -1956,16 +2497,19 @@ class AsyncClient(_Base):
         latitude and longitude mapping. The dict shaped parameters
         (``location_bias``, ``location_restriction``, ``ev_options``,
         ``search_along_route`` and ``routing_parameters``) accept any
-        mapping, not only a dict.
+        mapping, not only a dict. ``timeout`` overrides the client
+        timeout for this call in seconds.
         """
         inner = self._ensure_open("text_search")
         try:
             self._require_str("query", query, "text_search")
+            eff_language = self._default_language if language is None else language
+            eff_region = self._default_region if region is None else region
             body = self._text_search_body(
                 query,
                 page_token=page_token,
-                language=language,
-                region=region,
+                language=eff_language,
+                region=eff_region,
                 rank_preference=rank_preference,
                 open_now=open_now,
                 price_levels=price_levels,
@@ -1984,14 +2528,19 @@ class AsyncClient(_Base):
                 include_future_opening_businesses=include_future_opening_businesses,
             )
             fields_list = normalize_fields(fields)
+            call_timeout = self._validate_positive_timeout(timeout, "text_search")
         except ConfigError as exc:
             raise self._with_context(exc, "text_search")
         except Exception as exc:
             raise self._invalid_arguments("text_search", exc) from exc
-        try:
-            data = await _await_native(inner.text_search_async(body, fields_list))
-        except _CorePlacesError as exc:
-            raise_translated(exc, "text_search")
+        data = await self._run_async_call(
+            "text_search",
+            _effective_field_mask("text_search", fields_list),
+            "text_search",
+            lambda: inner.text_search_async_with_meta(body, fields_list, call_timeout)
+            if hasattr(inner, "text_search_async_with_meta")
+            else inner.text_search_with_meta_async(body, fields_list, call_timeout),
+        )
         return self._convert_body(TextSearchResult.from_api, data, "text_search")
 
     async def nearby_search(
@@ -2010,6 +2559,7 @@ class AsyncClient(_Base):
         excluded_primary_types: Optional[Iterable[str]] = None,
         routing_parameters: Optional[Mapping[str, Any]] = None,
         include_future_opening_businesses: Optional[bool] = None,
+        timeout: Optional[float] = None,
     ) -> NearbySearchResult:
         """Async version of ``Client.nearby_search``.
 
@@ -2022,17 +2572,20 @@ class AsyncClient(_Base):
         a longer list raises ``ConfigError`` before any request.
         ``routing_parameters`` accepts any mapping, and its
         ``origin`` takes the same coordinate shapes as ``location``.
+        ``timeout`` overrides the client timeout for this call in seconds.
         """
         inner = self._ensure_open("nearby_search")
         try:
+            eff_language = self._default_language if language is None else language
+            eff_region = self._default_region if region is None else region
             body = self._nearby_search_body(
                 location,
                 radius_m,
                 included_types=included_types,
                 excluded_types=excluded_types,
                 max_results=max_results,
-                language=language,
-                region=region,
+                language=eff_language,
+                region=eff_region,
                 rank_preference=rank_preference,
                 included_primary_types=included_primary_types,
                 excluded_primary_types=excluded_primary_types,
@@ -2040,14 +2593,17 @@ class AsyncClient(_Base):
                 include_future_opening_businesses=include_future_opening_businesses,
             )
             fields_list = normalize_fields(fields)
+            call_timeout = self._validate_positive_timeout(timeout, "nearby_search")
         except ConfigError as exc:
             raise self._with_context(exc, "nearby_search")
         except Exception as exc:
             raise self._invalid_arguments("nearby_search", exc) from exc
-        try:
-            data = await _await_native(inner.nearby_search_async(body, fields_list))
-        except _CorePlacesError as exc:
-            raise_translated(exc, "nearby_search")
+        data = await self._run_async_call(
+            "nearby_search",
+            _effective_field_mask("nearby_search", fields_list),
+            "nearby_search",
+            lambda: inner.nearby_search_with_meta_async(body, fields_list, call_timeout),
+        )
         return self._convert_body(NearbySearchResult.from_api, data, "nearby_search")
 
     async def place_details(
@@ -2057,7 +2613,8 @@ class AsyncClient(_Base):
         fields: FieldsLike = None,
         language: Optional[str] = None,
         region: Optional[str] = None,
-        session_token: Optional[str] = None,
+        session_token: Optional[str | SessionToken] = None,
+        timeout: Optional[float] = None,
     ) -> Place:
         """Async version of ``Client.place_details``.
 
@@ -2087,29 +2644,45 @@ class AsyncClient(_Base):
         except Exception as exc:
             raise self._invalid_arguments("place_details", exc) from exc
         try:
-            language = _validate_code_string("language", language)
-            region = _validate_code_string("region", region)
-            session_token = _validate_code_string(
-                "session_token", session_token
+            eff_language = _validate_code_string(
+                "language", self._default_language if language is None else language
             )
+            eff_region = _validate_code_string(
+                "region", self._default_region if region is None else region
+            )
+            resolved_token = _coerce_session_token(session_token)
             fields_list = normalize_fields(fields)
+            call_timeout = self._validate_positive_timeout(timeout, context)
         except ConfigError as exc:
             raise self._with_context(exc, context)
         except Exception as exc:
             raise self._invalid_arguments(context, exc) from exc
-        try:
-            data = await _await_native(
-                inner.place_details_async(
-                    resolved_id,
-                    fields_list,
-                    language,
-                    region,
-                    session_token,
-                )
-            )
-        except _CorePlacesError as exc:
-            raise_translated(exc, context)
+        data = await self._run_async_call(
+            "place_details",
+            _effective_field_mask("place_details", fields_list),
+            context,
+            lambda: inner.place_details_with_meta_async(
+                resolved_id,
+                fields_list,
+                eff_language,
+                eff_region,
+                resolved_token,
+                call_timeout,
+            ),
+        )
         return self._convert_body(Place.from_api, data, context)
+
+    async def current_place_id(
+        self,
+        place_id: str | Place | PlacePrediction,
+        *,
+        timeout: Optional[float] = None,
+    ) -> str:
+        """Async version of ``Client.current_place_id``."""
+        place = await self.place_details(
+            place_id, fields=("id", "movedPlaceId"), timeout=timeout
+        )
+        return place.moved_place_id or place.id
 
     async def autocomplete(
         self,
@@ -2118,7 +2691,7 @@ class AsyncClient(_Base):
         fields: FieldsLike = None,
         language: Optional[str] = None,
         region: Optional[str] = None,
-        session_token: Optional[str] = None,
+        session_token: Optional[str | SessionToken] = None,
         included_region_codes: Optional[Iterable[str]] = None,
         include_query_predictions: Optional[bool] = None,
         location_bias: Optional[Mapping[str, Any]] = None,
@@ -2130,6 +2703,7 @@ class AsyncClient(_Base):
         included_primary_types: Optional[Iterable[str]] = None,
         include_pure_service_area_businesses: Optional[bool] = None,
         include_future_opening_businesses: Optional[bool] = None,
+        timeout: Optional[float] = None,
     ) -> AutocompleteResult:
         """Async version of ``Client.autocomplete``.
 
@@ -2146,14 +2720,17 @@ class AsyncClient(_Base):
         mask is optional on this endpoint. Unlike the search and
         details calls it has no curated default, so omitting it
         sends no field mask and the API default field set governs.
+        ``timeout`` overrides the client timeout for this call in seconds.
         """
         inner = self._ensure_open("autocomplete")
         try:
             self._require_str("input_text", input_text, "autocomplete")
+            eff_language = self._default_language if language is None else language
+            eff_region = self._default_region if region is None else region
             body = self._autocomplete_body(
                 input_text,
-                language=language,
-                region=region,
+                language=eff_language,
+                region=eff_region,
                 session_token=session_token,
                 included_region_codes=included_region_codes,
                 include_query_predictions=include_query_predictions,
@@ -2168,14 +2745,17 @@ class AsyncClient(_Base):
                 include_future_opening_businesses=include_future_opening_businesses,
             )
             fields_list = normalize_fields(fields)
+            call_timeout = self._validate_positive_timeout(timeout, "autocomplete")
         except ConfigError as exc:
             raise self._with_context(exc, "autocomplete")
         except Exception as exc:
             raise self._invalid_arguments("autocomplete", exc) from exc
-        try:
-            data = await _await_native(inner.autocomplete_async(body, fields_list))
-        except _CorePlacesError as exc:
-            raise_translated(exc, "autocomplete")
+        data = await self._run_async_call(
+            "autocomplete",
+            _effective_field_mask("autocomplete", fields_list),
+            "autocomplete",
+            lambda: inner.autocomplete_with_meta_async(body, fields_list, call_timeout),
+        )
         return self._convert_body(AutocompleteResult.from_api, data, "autocomplete")
 
     async def place_photo(
@@ -2185,6 +2765,7 @@ class AsyncClient(_Base):
         max_width_px: Optional[int] = None,
         max_height_px: Optional[int] = None,
         skip_http_redirect: bool = False,
+        timeout: Optional[float] = None,
     ) -> PhotoMedia | PhotoUriResult:
         """Async version of ``Client.place_photo``.
 
@@ -2211,7 +2792,8 @@ class AsyncClient(_Base):
         JSON form the endpoint returned preserved on its ``raw``.
         The redirect behaviour is the same for both argument
         shapes, and a URI form result carries the photo name on
-        its ``name`` attribute.
+        its ``name`` attribute. ``timeout`` overrides the client timeout
+        for this call in seconds.
         """
         inner = self._ensure_open("place_photo")
         try:
@@ -2223,16 +2805,19 @@ class AsyncClient(_Base):
             width, height = self._validate_photo_args(
                 name, width, height, skip_http_redirect, context
             )
+            call_timeout = self._validate_positive_timeout(timeout, context)
         except ConfigError as exc:
             raise self._with_context(exc, "place_photo")
         except Exception as exc:
             raise self._invalid_arguments("place_photo", exc) from exc
-        try:
-            tagged = await _await_native(
-                inner.place_photo_async(name, width, height, skip_http_redirect)
-            )
-        except _CorePlacesError as exc:
-            raise_translated(exc, context)
+        tagged = await self._run_async_call(
+            "place_photo",
+            None,
+            context,
+            lambda: inner.place_photo_with_meta_async(
+                name, width, height, skip_http_redirect, call_timeout
+            ),
+        )
         try:
             status = tagged[3]
         except IndexError:
@@ -2242,6 +2827,95 @@ class AsyncClient(_Base):
             # shape into the conversion DecodeError (audit A50-226).
             return self._convert(_photo_result, tagged, context)
         return self._convert(_photo_result, tagged, context, status=status)
+
+    async def place_photo_uri(
+        self,
+        photo_name: str | Photo,
+        *,
+        max_width_px: Optional[int] = None,
+        max_height_px: Optional[int] = None,
+        timeout: Optional[float] = None,
+    ) -> PhotoUriResult:
+        """Async version of ``Client.place_photo_uri``."""
+        result = await self.place_photo(
+            photo_name,
+            max_width_px=max_width_px,
+            max_height_px=max_height_px,
+            skip_http_redirect=True,
+            timeout=timeout,
+        )
+        if not isinstance(result, PhotoUriResult):
+            raise DecodeError(
+                f"expected PhotoUriResult from place_photo_uri, got {type(result).__name__}",
+                context="place_photo_uri",
+            )
+        return result
+
+    async def place_photos(
+        self,
+        photos: Iterable[str | Photo],
+        *,
+        max_width_px: Optional[int] = None,
+        max_height_px: Optional[int] = None,
+        max_concurrency: int = 4,
+        timeout: Optional[float] = None,
+    ) -> list[PhotoMedia]:
+        """Async version of ``Client.place_photos``."""
+        self._ensure_open("place_photos")
+        try:
+            if isinstance(photos, (str, bytes)):
+                rendered, detonation = _guarded_repr(photos)
+                _refuse(
+                    f"photos must be an iterable of Photo or str, got {rendered}",
+                    detonation,
+                )
+            concurrency = self._validate_int_range(
+                "max_concurrency", max_concurrency, 1, 32
+            )
+            assert concurrency is not None
+            call_timeout = self._validate_positive_timeout(timeout, "place_photos")
+            photo_list = _materialize_bounded(
+                "photos", photos, MAX_MATERIALIZED_ITEMS
+            )
+            resolved: list[tuple[str, Optional[int], Optional[int]]] = []
+            for item in photo_list:
+                name, width, height = self._resolve_photo_args(
+                    item, max_width_px, max_height_px
+                )
+                name = _validate_code_string("photo_name", name)
+                width, height = self._validate_photo_args(
+                    name, width, height, False, "place_photos"
+                )
+                assert name is not None
+                resolved.append((name, width, height))
+        except ConfigError as exc:
+            raise self._with_context(exc, "place_photos")
+        except Exception as exc:
+            raise self._invalid_arguments("place_photos", exc) from exc
+        if not resolved:
+            return []
+        sem = asyncio.Semaphore(concurrency)
+
+        async def fetch_one(
+            entry: tuple[str, Optional[int], Optional[int]],
+        ) -> PhotoMedia:
+            name, width, height = entry
+            async with sem:
+                res = await self.place_photo(
+                    name,
+                    max_width_px=width,
+                    max_height_px=height,
+                    skip_http_redirect=False,
+                    timeout=call_timeout,
+                )
+            if not isinstance(res, PhotoMedia):
+                raise DecodeError(
+                    f"expected PhotoMedia from place_photos, got {type(res).__name__}",
+                    context=f"place_photos name={name}",
+                )
+            return res
+
+        return list(await asyncio.gather(*(fetch_one(item) for item in resolved)))
 
     async def __aenter__(self) -> "AsyncClient":
         return self

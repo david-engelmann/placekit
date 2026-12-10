@@ -8,7 +8,7 @@ Modern Google Places API (New) client for Python, powered by a Rust core.
 
 placekit targets the current Places API (New) end to end, with typed request building, field masks as a first-class feature, dataclass response models, and an exception hierarchy that tells you what actually went wrong. Google ships an official client for this API too, the generated google-maps-places package, and it is the right choice when you want the surface exactly as Google generates it. placekit is the hand shaped alternative over the same API, covering the five endpoints in the reference with typed models whose raw attribute is the response body itself, with the one exception of PhotoMedia, the downloaded photo form, which carries no raw.
 
-The current release is 0.2.1, dated 2026-12-10. It ships the 0.2.0 audit programme surface together with the `AsyncClient` pump fixes, updated `serde_json` security pins, and release checksums with SLSA provenance.
+The current release is 0.3.0, dated 2026-12-10. It adds cost-safe IDs-Only default field masks, SKU billing tier presets and `mask_tier()`, opt-in `allow_in_event_loop=True`, request telemetry hooks (`on_request` / `RequestEvent`), opt-in `RetryPolicy` with per-call `timeout`, explicit `proxy=`, `SessionToken` / `new_session_token()`, client-wide `language`/`region` defaults, `current_place_id()`, `place_photo_uri()`, bounded-concurrency `place_photos()`, `Place.to_legacy_details()`, `TimeZone.version`, and the public `placekit.testing` module.
 
 [Documentation](docs/README.md) · [Examples](examples/README.md) · [Changelog](CHANGELOG.md) · [Migrating from python-google-places](docs/MIGRATING.md)
 
@@ -48,15 +48,15 @@ Before the first live call, the key has to be able to call the API. In the Googl
 ## Quickstart
 
 ```python
-from placekit import Client
+from placekit import Client, FieldMask
 
-client = Client("YOUR_API_KEY")
+client = Client("YOUR_API_KEY", language="en", region="us")
 
-result = client.text_search("cafes in Sydney")
+result = client.text_search("cafes in Sydney", fields=FieldMask.search_enterprise())
 for place in result.places:
     print(place.display_text, place.rating, place.formatted_address)
 
-details = client.place_details(result.places[0])
+details = client.place_details(result.places[0], fields=FieldMask.details_enterprise())
 print(details.national_phone_number, details.website_uri)
 
 photo = client.place_photo(details.photos[0], max_width_px=800)
@@ -91,7 +91,11 @@ async def main():
 asyncio.run(main())
 ```
 
-The sync `Client` refuses to run inside a running event loop, raising a `ConfigError` that points at `AsyncClient` instead of freezing the loop for the length of a request. Inside async code, use `AsyncClient`.
+The sync `Client` refuses to run inside a running event loop by default, raising a `ConfigError` that points at `AsyncClient` instead of blocking the loop for the length of a request. When you intentionally want synchronous calls from an already-active event loop thread (where Rust releases the Python GIL during network I/O), opt in explicitly with `Client(..., allow_in_event_loop=True)`. Outside that case, use `AsyncClient`.
+
+### Production testing with `placekit.testing`
+
+`placekit.testing` provides an offline `FakeClient`, `FakeAsyncClient`, `sample_place_dict()`, `RecordedCall` inspection, `assert_max_tier()` cost-ceiling checks in CI, and registered pytest fixtures (`placekit_fake_client` and `placekit_fake_async_client`). The `from_api` classmethods on all models in `placekit.models` are part of the stability contract so recorded-JSON fixtures remain compatible across releases.
 
 ## Coming from googleplaces
 
@@ -109,7 +113,7 @@ removals named plainly.
 - TLS comes from rustls, never OpenSSL, so wheels do not break across system library versions.
 - Requests are typed and validated locally before anything goes over the wire. Field mask grammar and photo size ranges are checked on the Python side first, and the Rust core validates coordinates, radii and charging rates again on its side, so a bad field mask or an out-of-range photo size fails locally, not at the API.
 - The sync and async clients share one core, so their behavior cannot drift apart.
-- Connections ignore proxy environment variables and go direct, which keeps behavior identical on a laptop, in CI, and against a local test server.
+- Connections ignore proxy environment variables by default, which keeps behavior identical on a laptop, in CI, and against a local test server; pass an explicit `proxy="http://..."` when routing through a proxy is required.
 
 ## Reference
 
