@@ -2689,6 +2689,7 @@ mod tests {
                             }
                             Err(_) => break,
                         };
+                        let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
                         let mut buf = Vec::new();
                         let mut chunk = [0u8; 8192];

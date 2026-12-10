@@ -118,13 +118,17 @@ print("manual-ok")
 
 
 class _Handler(BaseHTTPRequestHandler):
+    stop_event: threading.Event
+
     def log_message(self, *args: object) -> None:
         pass
 
     def do_GET(self) -> None:
         place_id = self.path.split("/")[3].split(":")[0].split("?")[0]
         if place_id.startswith("slow"):
-            time.sleep(1.0)
+            self.stop_event.wait(timeout=2.5)
+            if self.stop_event.is_set():
+                return
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(FIXTURE_BODY)))
@@ -132,13 +136,26 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(FIXTURE_BODY)
 
 
+class _StubServer(ThreadingHTTPServer):
+    # Default TCPServer.request_queue_size is 5, which drops concurrent
+    # connections on macOS when 8 tasks connect at once.
+    request_queue_size = 64
+
+
 @pytest.fixture(scope="module")
 def stub_url():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    stop_event = threading.Event()
+
+    class Handler(_Handler):
+        pass
+
+    Handler.stop_event = stop_event
+    server = _StubServer(("127.0.0.1", 0), Handler)
     server.daemon_threads = True
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_address[1]}/v1"
+    stop_event.set()
     server.shutdown()
     server.server_close()
 

@@ -1,10 +1,16 @@
 [package]
 name = "placekit-core"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
 description = "Rust core for placekit, a Google Places API (New) client"
+repository = "https://github.com/david-engelmann/placekit"
+homepage = "https://github.com/david-engelmann/placekit"
+documentation = "https://docs.rs/placekit-core"
+readme = "../../README.md"
+keywords = ["google-places", "places", "maps", "api", "async"]
+categories = ["api-bindings", "web-programming::http-client"]
 
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "stream"] }

@@ -4,8 +4,17 @@ All notable changes to placekit are recorded here. The format follows Keep a Cha
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+
+### Changed
+
+- Updated `serde_json` from `1.0.154` to `1.0.157` in `Cargo.lock` (clearing `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659`) and refreshed yanked transitive dependencies (`pin-project-lite`, `serde`, `serde_core`, `serde_derive`) with `deny.toml` license/advisory/source checks.
+- Updated `crates/placekit-core/Cargo.toml` with crates.io publishing metadata (`repository`, `homepage`, `documentation`, `readme`, `keywords`, `categories`) and marked the root PyO3 `cdylib` package `publish = false`.
+- Added `SHA256SUMS.txt` checksums and SLSA Build Provenance v1 attestations (`actions/attest-build-provenance`) to the tagged release workflow, creating GitHub Releases with attached wheels, sdist, checksums, and provenance.
+
 ### Fixed
 
+- Hardened CI and local test determinism: installed `rustfmt` and `clippy` components in the `wheels.yml` `test-wheel` sdist toolchain step so `rust-toolchain.toml` never triggers conflicting dynamic downloads, set accepted test stub sockets back to blocking mode on macOS/BSD in `placekit-core`, and converted bare `0.05s` waits in `tests/test_round30_pump.py` into bounded polling loops.
 - A raise escaping the async pump's delivery loop can no longer starve the calls still pending on that loop. The poll re-armed its timer only after the loop body, so an exception raised inside it, in reach through the abort of a call whose future was dropped, left every other pending call waiting until some later call happened to revive the chain. The re-arm now runs whether or not the loop body raises, and the raise itself still reaches the loop's exception handler as before. The shipped native handle's abort cannot raise, so the starvation was unreachable in the shipped configuration and is closed here as a matter of structure.
 - A loop abandoned or closed while one of its calls was still in flight no longer leaks its pump registry entry for the life of the process. The pump held each pending future strongly, and a future holds its loop, so the registry entry kept its own key alive together with the pump, the future, and the native call, which was never aborted. Pending futures and the poll timer are now held by weak reference, and a poll that finds its future gone drops the entry and aborts the call, as a cancellation does.
 
