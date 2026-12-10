@@ -4,6 +4,15 @@ All notable changes to placekit are recorded here. The format follows Keep a Cha
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-10
+
+### Added
+
+- Promoted `placekit` and `placekit-core` to `v1.0.0` stability (`Development Status :: 5 - Production/Stable`) with an explicit SemVer contract in `docs/STABILITY.md` covering `Client`, `AsyncClient`, `FieldMask`, `mask_tier`, `placekit.models` (`from_api`), `placekit.exceptions`, `placekit.address`, `placekit.legacy`, `placekit.testing`, and `placekit-core`.
+- Added optional `http` default feature on `crates/placekit-core` so `--no-default-features` compiles the mask classifier, response models, error types, and address normalizer for `wasm32-unknown-unknown` with zero HTTP/TLS dependencies.
+- Added `crates/placekit-wasm`, an interactive zero-server WebAssembly Playground (`web/playground/index.html`) for live SKU billing classification and country-aware address normalization, an mdBook Handbook (`book.toml`, `book/src/`), and `.github/workflows/pages.yml` for GitHub Pages deployment.
+- Added flagship dark/light brand SVGs, architecture and billing-tier diagrams, `docs/assets/social-card.png`, `docs/media/demo.gif`, deterministic local benchmarks (`scripts/bench_local.py`), `docs/ROADMAP.md`, and `CODE_OF_CONDUCT.md`.
+
 ## [0.3.0] - 2026-12-10
 
 ### Changed

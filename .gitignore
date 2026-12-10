@@ -15,4 +15,6 @@ venv/
 *.so
 *.pyd
 python/placekit/_placekit*.so
+book/book/
+web/playground/pkg/
 .DS_Store

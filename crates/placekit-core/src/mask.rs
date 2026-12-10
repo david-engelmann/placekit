@@ -12,6 +12,7 @@
 //! plumbing rather than part of the intended Rust surface.
 
 use crate::errors::Error;
+#[cfg(feature = "http")]
 use reqwest::header::HeaderValue;
 
 /// Google Places API (New) billing SKU tier for a field mask.
@@ -389,6 +390,7 @@ pub fn sorted_order(keys: &[(u8, Vec<u8>)]) -> Vec<usize> {
 pub struct FieldMask {
     paths: Vec<String>,
     header: String,
+    #[cfg(feature = "http")]
     header_send: HeaderValue,
 }
 
@@ -443,15 +445,13 @@ impl FieldMask {
                 "field mask header value exceeds {MAX_MASK_HEADER_LEN} bytes"
             )));
         }
-        // The grammar above admits only visible ASCII, so the
-        // joined value is always a sendable header value; building
-        // it here, once, lets every request clone it instead of
-        // revalidating the string per call (audit A50-212).
+        #[cfg(feature = "http")]
         let header_send = HeaderValue::from_str(&header)
             .map_err(|_| Error::config("field mask cannot be sent in an HTTP header"))?;
         Ok(Self {
             paths,
             header,
+            #[cfg(feature = "http")]
             header_send,
         })
     }
@@ -482,6 +482,7 @@ impl FieldMask {
     /// returns, so the two can never disagree (audit A50-212).
     ///
     /// [`header_value`]: Self::header_value
+    #[cfg(feature = "http")]
     pub fn header_send_value(&self) -> &HeaderValue {
         &self.header_send
     }
@@ -501,11 +502,13 @@ impl FieldMask {
     fn from_static(paths: &[&str]) -> Self {
         let paths: Vec<String> = paths.iter().map(|s| (*s).to_owned()).collect();
         let header = paths.join(",");
+        #[cfg(feature = "http")]
         let header_send = HeaderValue::from_str(&header)
             .expect("curated field mask headers are valid header values");
         Self {
             paths,
             header,
+            #[cfg(feature = "http")]
             header_send,
         }
     }

@@ -1,6 +1,6 @@
 [package]
 name = "placekit"
-version = "0.3.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.88"
 publish = false
@@ -17,6 +17,7 @@ crate-type = ["cdylib"]
 
 [workspace]
 members = ["crates/placekit-core"]
+exclude = ["crates/placekit-wasm"]
 resolver = "2"
 
 [dependencies]

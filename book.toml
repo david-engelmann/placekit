@@ -1,0 +1,14 @@
+[book]
+title = "placekit Handbook"
+authors = ["David Engelmann"]
+language = "en"
+src = "book/src"
+
+[build]
+build-dir = "book/book"
+
+[output.html]
+default-theme = "navy"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/david-engelmann/placekit"
+site-url = "/placekit/"

@@ -86,7 +86,7 @@ try:
 
     __version__ = _metadata_version("placekit")
 except PackageNotFoundError:  # pragma: no cover, only hit in uninstalled source trees
-    __version__ = "0.3.0"
+    __version__ = "1.0.0"
 
 __all__ = [
     "AsyncClient",

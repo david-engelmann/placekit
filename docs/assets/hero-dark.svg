@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="placekit hero banner">
+  <defs>
+    <radialGradient id="glow" cx="0.82" cy="0.18" r="0.65">
+      <stop offset="0%" stop-color="#1e3a8a" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#0b1120" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="pin" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="#0b1120"/>
+  <rect width="1280" height="640" fill="url(#glow)"/>
+  <g stroke="#1e293b" stroke-width="1" opacity="0.45">
+    <line x1="0" y1="160" x2="1280" y2="160"/>
+    <line x1="0" y1="320" x2="1280" y2="320"/>
+    <line x1="0" y1="480" x2="1280" y2="480"/>
+    <line x1="320" y1="0" x2="320" y2="640"/>
+    <line x1="640" y1="0" x2="640" y2="640"/>
+    <line x1="960" y1="0" x2="960" y2="640"/>
+  </g>
+
+  <rect x="72" y="64" width="330" height="32" rx="16" fill="#0f2924" stroke="#10b981" stroke-width="1.2"/>
+  <circle cx="92" cy="80" r="5" fill="#10b981"/>
+  <text x="108" y="85" fill="#6ee7b7" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="13" font-weight="600">v1.0.0  RUST CORE + PYTHON + WASM</text>
+
+  <rect x="72" y="120" width="64" height="64" rx="15" fill="#111827" stroke="#334155" stroke-width="1.5"/>
+  <path d="M104 131c-9.5 0-17 7.2-17 16.2 0 11.4 17 27.6 17 27.6s17-16.2 17-27.6c0-9-7.5-16.2-17-16.2z" fill="url(#pin)" fill-opacity="0.22" stroke="url(#pin)" stroke-width="2.6"/>
+  <circle cx="104" cy="147" r="6" fill="#38bdf8"/>
+  <text x="152" y="168" fill="#f8fafc" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="58" font-weight="800" letter-spacing="-1.5">placekit</text>
+
+  <text x="72" y="228" fill="#e2e8f0" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="26" font-weight="600">Cost-Safe Google Places API (New)</text>
+  <text x="72" y="262" fill="#94a3b8" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="19" font-weight="400">Typed Python ergonomics over one rustls + Tokio core.</text>
+
+  <circle cx="82" cy="316" r="5" fill="#10b981"/>
+  <text x="100" y="322" fill="#cbd5e1" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17">IDs-Only defaults prevent silent Atmosphere billing</text>
+
+  <circle cx="82" cy="356" r="5" fill="#38bdf8"/>
+  <text x="100" y="362" fill="#cbd5e1" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17">Sync Client &amp; AsyncClient sharing zero-drift codecs</text>
+
+  <circle cx="82" cy="396" r="5" fill="#818cf8"/>
+  <text x="100" y="402" fill="#cbd5e1" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17">on_request hooks, RetryPolicy, proxy=, allow_in_event_loop</text>
+
+  <circle cx="82" cy="436" r="5" fill="#f59e0b"/>
+  <text x="100" y="442" fill="#cbd5e1" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="17">Offline placekit.testing doubles &amp; country address rules</text>
+
+  <rect x="72" y="492" width="376" height="54" rx="12" fill="#111827" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="96" y="525" fill="#38bdf8" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="19" font-weight="600">$ pip install placekit</text>
+
+  <rect x="692" y="64" width="520" height="482" rx="16" fill="#0f172a" stroke="#334155" stroke-width="1.6"/>
+  <rect x="692" y="64" width="520" height="44" rx="16" fill="#111827"/>
+  <rect x="692" y="92" width="520" height="16" fill="#111827"/>
+  <line x1="692" y1="108" x2="1212" y2="108" stroke="#1e293b" stroke-width="1.2"/>
+  <circle cx="720" cy="86" r="6" fill="#f43f5e"/>
+  <circle cx="740" cy="86" r="6" fill="#f59e0b"/>
+  <circle cx="760" cy="86" r="6" fill="#10b981"/>
+  <text x="786" y="91" fill="#94a3b8" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="13">quickstart.py - billing guard</text>
+
+  <text x="720" y="148" fill="#38bdf8" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="15">from placekit import Client, FieldMask, address</text>
+  <text x="720" y="190" fill="#e2e8f0" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="15">with Client(language="en", region="us") as c:</text>
+  <text x="720" y="222" fill="#64748b" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="14">    # Default omits expensive fields (IDs Only)</text>
+  <text x="720" y="250" fill="#e2e8f0" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="15">    res = c.text_search("cafes in Sydney")</text>
+  <text x="720" y="292" fill="#64748b" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="14">    # Request explicit SKU preset locally verified</text>
+  <text x="720" y="320" fill="#e2e8f0" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="15">    mask = FieldMask.details_pro()</text>
+  <text x="720" y="348" fill="#10b981" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="15">    assert mask.billing_tier == "pro"</text>
+  <text x="720" y="390" fill="#e2e8f0" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="15">    place = c.place_details(res.places[0], fields=mask)</text>
+  <text x="720" y="418" fill="#e2e8f0" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="15">    city = address.resolve_city(place)</text>
+  <text x="720" y="446" fill="#38bdf8" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="15">    # city.value == "Sydney", city.carrier == "locality"</text>
+
+  <line x1="716" y1="478" x2="1188" y2="478" stroke="#1e293b" stroke-width="1.2"/>
+  <text x="720" y="504" fill="#94a3b8" font-family="'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12" font-weight="600">GOOGLE SKU CLASSIFICATION</text>
+  <rect x="720" y="514" width="82" height="22" rx="6" fill="#064e3b" stroke="#10b981"/>
+  <text x="761" y="529" text-anchor="middle" fill="#6ee7b7" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="11" font-weight="700">IDs Only</text>
+  <rect x="810" y="514" width="90" height="22" rx="6" fill="#0c4a6e" stroke="#38bdf8"/>
+  <text x="855" y="529" text-anchor="middle" fill="#bae6fd" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="11">Essentials</text>
+  <rect x="908" y="514" width="54" height="22" rx="6" fill="#312e81" stroke="#818cf8"/>
+  <text x="935" y="529" text-anchor="middle" fill="#c7d2fe" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="11">Pro</text>
+  <rect x="970" y="514" width="92" height="22" rx="6" fill="#78350f" stroke="#f59e0b"/>
+  <text x="1016" y="529" text-anchor="middle" fill="#fde68a" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="11">Enterprise</text>
+  <rect x="1070" y="514" width="114" height="22" rx="6" fill="#881337" stroke="#f43f5e"/>
+  <text x="1127" y="529" text-anchor="middle" fill="#fecdd3" font-family="'JetBrains Mono', ui-monospace, Menlo, monospace" font-size="11">+Atmosphere</text>
+</svg>
