@@ -1,12 +1,12 @@
 [package]
 name = "placekit-core"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 rust-version = "1.88"
 license = "MIT"
 description = "Rust core for placekit, a Google Places API (New) client"
 repository = "https://github.com/david-engelmann/placekit"
-homepage = "https://github.com/david-engelmann/placekit"
+homepage = "https://david-engelmann.github.io/placekit/"
 documentation = "https://docs.rs/placekit-core"
 readme = "../../README.md"
 keywords = ["google-places", "places", "maps", "api", "async"]

@@ -9,7 +9,7 @@
 - [Telemetry, Retries & Proxies](observability.md)
 - [Testing & Recorded Fixtures](testing.md)
 - [Global Address Normalization](addresses.md)
-- [Migrating from legacy Clients](migrating.md)
+- [Migrating from Legacy Clients](migrating.md)
 
 # Operations & Releases
 

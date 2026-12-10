@@ -55,14 +55,23 @@ def test_place_details_example_reads_the_recorded_place(capsys):
 
 
 def test_readme_relative_links_resolve():
-    # The README is the router since the 0.1.1 docs move, so a
-    # relative link that names a missing file is a broken route
-    # on the package page and the repository page alike.
+    # Validate that every repository-local or main-branch GitHub link
+    # (and raw media URL) in README.md resolves to a tracked file on disk
+    # so routes work cleanly on GitHub, PyPI, and crates.io alike.
     import re
 
     readme = (EXAMPLES.parent / "README.md").read_text()
-    targets = re.findall(r"\]\((?!https?://|#)([^)]+)\)", readme)
-    assert targets, "the README carries no relative links to check"
+    relative_targets = re.findall(r"\]\((?!https?://|#)([^)]+)\)", readme)
+    blob_targets = re.findall(
+        r"https://github\.com/david-engelmann/placekit/blob/main/([^)\"\s#]+)",
+        readme,
+    )
+    raw_targets = re.findall(
+        r"https://raw\.githubusercontent\.com/david-engelmann/placekit/main/([^)\"\s#]+)",
+        readme,
+    )
+    targets = relative_targets + blob_targets + raw_targets
+    assert targets, "the README carries no repository links to check"
     for target in targets:
         assert (EXAMPLES.parent / target).is_file(), target
 

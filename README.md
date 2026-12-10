@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/placekit-lockup-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/media/placekit-lockup-light.svg" />
-  <img alt="placekit - Cost-Safe Google Places API (New) Client" src="docs/media/placekit-lockup-light.svg" width="480" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/placekit-lockup-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/placekit-lockup-light.svg" />
+  <img alt="placekit - Cost-Safe Google Places API (New) Client" src="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/placekit-lockup-light.svg" width="480" />
 </picture>
 
 <p><strong>Cost-safe, strictly typed Google Places API (New) client for Python and Rust.</strong></p>
@@ -13,9 +13,9 @@
 [![Supported Pythons](https://img.shields.io/pypi/pyversions/placekit)](https://pypi.org/project/placekit/)
 [![CI](https://github.com/david-engelmann/placekit/actions/workflows/ci.yml/badge.svg)](https://github.com/david-engelmann/placekit/actions/workflows/ci.yml)
 [![Handbook](https://img.shields.io/badge/docs-Handbook%20%26%20WASM%20Playground-38bdf8)](https://david-engelmann.github.io/placekit/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-slate)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-slate)](https://github.com/david-engelmann/placekit/blob/main/LICENSE)
 
-[Interactive WASM Playground](https://david-engelmann.github.io/placekit/playground/) · [Handbook](https://david-engelmann.github.io/placekit/) · [Documentation](docs/README.md) · [Examples](examples/README.md) · [Stability Policy](docs/STABILITY.md) · [Migrating from googleplaces](docs/MIGRATING.md)
+[Interactive WASM Playground](https://david-engelmann.github.io/placekit/playground/) · [Handbook](https://david-engelmann.github.io/placekit/) · [Documentation](https://github.com/david-engelmann/placekit/blob/main/docs/README.md) · [Examples](https://github.com/david-engelmann/placekit/blob/main/examples/README.md) · [Stability Policy](https://github.com/david-engelmann/placekit/blob/main/docs/STABILITY.md) · [Migrating from googleplaces](https://github.com/david-engelmann/placekit/blob/main/docs/MIGRATING.md)
 
 </div>
 
@@ -26,7 +26,7 @@
 Google ships the generated `google-maps-places` SDK, which mirrors raw protobuf stubs verbatim. `placekit` is the ergonomic, cost-guarded alternative designed for production backends: omitted `fields` default to **IDs Only**, SKU billing tiers are classified locally before any HTTP call leaves your process, HTTP telemetry exposes `on_request` hooks without leaking API keys, and `placekit.testing` provides first-class offline test doubles and pytest fixtures.
 
 <div align="center">
-  <img src="docs/media/demo.gif" alt="placekit v1.0.0 quickstart and billing guard demo" width="760" />
+  <img src="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/demo.gif" alt="placekit quickstart and billing guard demo" width="760" />
 </div>
 
 ## Contents
@@ -44,7 +44,7 @@ Google ships the generated `google-maps-places` SDK, which mirrors raw protobuf 
 
 ## Why `placekit`
 
-| Capability | `placekit` (`v1.0.0`) | `google-maps-places` (Generated) | `python-google-places` (Legacy) |
+| Capability | `placekit` (`v1.x`) | `google-maps-places` (Generated) | `python-google-places` (Legacy) |
 | --- | --- | --- | --- |
 | Default omitted `fields` cost | **IDs Only** (lowest SKU floor) | Manual / error-prone | Legacy API retired |
 | Local Google SKU classifier | `FieldMask.billing_tier` / `mask_tier()` | None | None |
@@ -117,9 +117,9 @@ Google Places API (New) bills every request at the **highest SKU tier** requeste
 
 <div align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/billing-tiers-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/media/billing-tiers-light.svg" />
-  <img alt="placekit Google Places SKU billing tier ladder" src="docs/media/billing-tiers-light.svg" width="880" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/billing-tiers-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/billing-tiers-light.svg" />
+  <img alt="placekit Google Places SKU billing tier ladder" src="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/billing-tiers-light.svg" width="880" />
 </picture>
 </div>
 
@@ -137,9 +137,9 @@ Notice that Search endpoints bill address/location paths under **Pro**, while Pl
 
 <div align="center">
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/how-it-works-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/media/how-it-works-light.svg" />
-  <img alt="placekit Python, PyO3 abi3, and Rust core architecture" src="docs/media/how-it-works-light.svg" width="880" />
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/how-it-works-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/how-it-works-light.svg" />
+  <img alt="placekit Python, PyO3 abi3, and Rust core architecture" src="https://raw.githubusercontent.com/david-engelmann/placekit/main/docs/media/how-it-works-light.svg" width="880" />
 </picture>
 </div>
 
@@ -172,11 +172,11 @@ def test_shop_lookup():
         fake.assert_max_tier("pro")
 ```
 
-All `from_api` decoders on `placekit.models` and public surfaces documented in [docs/STABILITY.md](docs/STABILITY.md) follow Semantic Versioning starting at `v1.0.0`.
+All `from_api` decoders on `placekit.models` and public surfaces documented in [docs/STABILITY.md](https://github.com/david-engelmann/placekit/blob/main/docs/STABILITY.md) follow Semantic Versioning starting at `v1.0.0`.
 
 ## Local Throughput Benchmarks
 
-Measured locally on Python 3.12.7 (`arm64` Darwin) via [`scripts/bench_local.py`](scripts/bench_local.py) against offline fixtures and a local HTTP/1.1 loopback stub:
+Measured locally on Python 3.12.7 (`arm64` Darwin) via [`scripts/bench_local.py`](https://github.com/david-engelmann/placekit/blob/main/scripts/bench_local.py) against offline fixtures and a local HTTP/1.1 loopback stub:
 
 | Benchmark | Measured Throughput | Latency / op |
 | --- | --- | --- |
@@ -193,9 +193,9 @@ Reproduce locally: `PYTHONPATH=. python scripts/bench_local.py`.
 ## Reference & Migration
 
 - [Online Handbook & WASM Playground](https://david-engelmann.github.io/placekit/)
-- [Endpoints](docs/endpoints.md) · [Field Masks](docs/field-masks.md) · [Constants](docs/constants.md) · [Addresses](docs/addresses.md) · [Errors](docs/errors.md)
-- [Normalizing Addresses with placekit](docs/NORMALIZATION.md) · [Migrating from python-google-places](docs/MIGRATING.md)
-- [API Stability Policy](docs/STABILITY.md) · [Roadmap](docs/ROADMAP.md) · [Changelog](CHANGELOG.md) · [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Endpoints](https://github.com/david-engelmann/placekit/blob/main/docs/endpoints.md) · [Field Masks](https://github.com/david-engelmann/placekit/blob/main/docs/field-masks.md) · [Constants](https://github.com/david-engelmann/placekit/blob/main/docs/constants.md) · [Addresses](https://github.com/david-engelmann/placekit/blob/main/docs/addresses.md) · [Errors](https://github.com/david-engelmann/placekit/blob/main/docs/errors.md)
+- [Normalizing Addresses with placekit](https://github.com/david-engelmann/placekit/blob/main/docs/NORMALIZATION.md) · [Migrating from python-google-places](https://github.com/david-engelmann/placekit/blob/main/docs/MIGRATING.md)
+- [API Stability Policy](https://github.com/david-engelmann/placekit/blob/main/docs/STABILITY.md) · [Roadmap](https://github.com/david-engelmann/placekit/blob/main/docs/ROADMAP.md) · [Changelog](https://github.com/david-engelmann/placekit/blob/main/CHANGELOG.md) · [Code of Conduct](https://github.com/david-engelmann/placekit/blob/main/CODE_OF_CONDUCT.md)
 
 ## Development & Gate
 
@@ -205,8 +205,8 @@ python -m venv .venv
 make check
 ```
 
-See [docs/README.md](docs/README.md) and [examples/README.md](examples/README.md) for contributor details.
+See [docs/README.md](https://github.com/david-engelmann/placekit/blob/main/docs/README.md) and [examples/README.md](https://github.com/david-engelmann/placekit/blob/main/examples/README.md) for contributor details.
 
 ## License
 
-MIT: see [LICENSE](LICENSE).
+MIT: see [LICENSE](https://github.com/david-engelmann/placekit/blob/main/LICENSE).
