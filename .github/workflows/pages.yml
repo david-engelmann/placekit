@@ -26,11 +26,12 @@ jobs:
       - name: Install Rust toolchain with wasm32 target
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: stable
+          toolchain: "1.88.0"
           targets: wasm32-unknown-unknown
       - name: Install mdbook and wasm-pack
-        run: |
-          cargo install --locked mdbook wasm-pack
+        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2
+        with:
+          tool: mdbook,wasm-pack
       - name: Build mdBook handbook
         run: mdbook build
       - name: Build WASM playground bundle
