@@ -1,8 +1,9 @@
 [package]
 name = "placekit"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 rust-version = "1.88"
+publish = false
 license = "MIT"
 description = "Modern Google Places API (New) client for Python, powered by a Rust core"
 readme = "README.md"

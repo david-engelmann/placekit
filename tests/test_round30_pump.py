@@ -15,10 +15,23 @@ from __future__ import annotations
 
 import asyncio
 import gc
+import time
 import weakref
-from typing import Any
+from typing import Any, Callable
 
 from placekit.client import _PUMPS, _pump_for
+
+
+def _wait_until(
+    loop: asyncio.AbstractEventLoop,
+    predicate: Callable[[], bool],
+    timeout: float = 2.0,
+) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            break
+        loop.run_until_complete(asyncio.sleep(0.005))
 
 
 class _FakeHandle:
@@ -113,7 +126,7 @@ def test_timer_chain_stops_once_nothing_is_pending() -> None:
         pump.add(_FakeHandle(done=True, value=1), future)
         assert loop.run_until_complete(_await(future)) == 1
         assert pump.pending == {}
-        loop.run_until_complete(asyncio.sleep(0.05))
+        _wait_until(loop, lambda: pump.timer is None and pump.step == 0)
         assert pump.timer is None
         assert pump.step == 0
     finally:
@@ -162,7 +175,7 @@ def test_poll_aborts_a_call_whose_future_was_dropped() -> None:
         assert len(pump.pending) == 1
         del future
         gc.collect()
-        loop.run_until_complete(asyncio.sleep(0.05))
+        _wait_until(loop, lambda: pump.pending == {} and handle.aborted)
         assert pump.pending == {}
         assert handle.aborted
     finally:
@@ -190,7 +203,9 @@ def test_poll_rearm_survives_a_raising_abort() -> None:
         future: asyncio.Future[Any] = loop.create_future()
         pump.add(sibling, future)
         gc.collect()
-        loop.run_until_complete(asyncio.sleep(0.05))
+        _wait_until(
+            loop, lambda: pump.pending == {} and future.done() and len(captured) == 1
+        )
         assert pump.pending == {}
         assert future.done() and future.result() == 7
         assert len(captured) == 1

@@ -1638,7 +1638,9 @@ impl DirectNumber<'_> {
         let text = self
             .text
             .ok_or_else(|| DirectError::Message("number envelope carried no text".to_string()))?;
-        let number = serde_json::Number::from_string_unchecked(text);
+        let number: serde_json::Number = text
+            .parse()
+            .map_err(|e| DirectError::Message(format!("invalid number in envelope: {e}")))?;
         Ok(number_to_py(self.py, &number, self.status)?)
     }
 }
@@ -2670,7 +2672,9 @@ mod tests {
             // The text the envelope carries is the number's own
             // rendering, the stored text the wire parse settled.
             let carried = wire.to_string();
-            let rebuilt = serde_json::Number::from_string_unchecked(carried.clone());
+            let rebuilt: serde_json::Number = carried
+                .parse()
+                .expect("the carried number rendering parses as a Number");
             assert_eq!(rebuilt, wire, "{text}");
             assert_eq!(rebuilt.to_string(), carried, "{text}");
             assert_eq!(rebuilt.as_i64(), wire.as_i64(), "{text}");
