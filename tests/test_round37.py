@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from placekit import address
+from placekit import FieldMask, address
 from placekit.models import FormattedText
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +21,7 @@ def test_readme_addresses_example_reads_city_and_country(client):
     # The Addresses example, in its call shapes. Details first, then
     # the two readers over the details result.
     result = client.text_search("cafes in Sydney")
-    place = client.place_details(result.places[0])
+    place = client.place_details(result.places[0], fields=FieldMask.details_essentials())
 
     city = address.resolve_city(place)
     assert city.value == "Sydney"
@@ -75,7 +75,7 @@ def test_readme_opening_hours_example_guards_the_full_path(client):
     # the dotted expression itself, and the reads behind it print
     # the state and the weekday lines.
     result = client.text_search("cafes in Sydney")
-    details = client.place_details(result.places[0])
+    details = client.place_details(result.places[0], fields=FieldMask.details_enterprise())
 
     assert details.current_opening_hours is not None
     assert details.current_opening_hours.open_now is True

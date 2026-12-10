@@ -1123,6 +1123,18 @@ pub struct PostalAddress {
     pub extra: Map<String, Value>,
 }
 
+/// Time zone metadata for a place.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimeZone {
+    #[serde(default, skip_serializing_if = "wire_string_absent")]
+    pub id: WireString,
+    #[serde(default, skip_serializing_if = "wire_string_absent")]
+    pub version: WireString,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// A single place. The same shape serves search results and Place Details.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1132,6 +1144,12 @@ pub struct Place {
     pub name: WireString,
     #[serde(default, skip_serializing_if = "wire_string_absent")]
     pub id: WireString,
+    #[serde(default, skip_serializing_if = "wire_string_absent")]
+    pub moved_place: WireString,
+    #[serde(default, skip_serializing_if = "wire_string_absent")]
+    pub moved_place_id: WireString,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_zone: Option<TimeZone>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<LocalizedText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

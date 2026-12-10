@@ -10,6 +10,9 @@ call in this guide targets the new API and its response shapes.
 This is a port, not a rename. The import changes, the client changes,
 and several call shapes change with them.
 There is no compatibility facade, and this guide does not assume one.
+If you have existing downstream address parsers expecting the legacy Place Details
+dict layout, `place.to_legacy_details()` (or `placekit.legacy.to_legacy_details(place)`)
+converts any decoded `Place` into the legacy `result` dict shape without extra network calls.
 Code written against the legacy library is rewritten call by call,
 and this guide walks that rewrite through the four canonical legacy
 examples.

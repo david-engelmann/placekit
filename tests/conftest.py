@@ -326,9 +326,13 @@ class StubHandler(BaseHTTPRequestHandler):
         return self._send_fixture(404, "error_not_found.json")
 
 
+class _StubServer(ThreadingHTTPServer):
+    request_queue_size = 64
+
+
 @pytest.fixture(scope="session")
 def stub_server():
-    server = ThreadingHTTPServer(("127.0.0.1", 0), StubHandler)
+    server = _StubServer(("127.0.0.1", 0), StubHandler)
     server.last_request = None  # type: ignore[attr-defined]
     server.raw_response = None  # type: ignore[attr-defined]
     thread = threading.Thread(target=server.serve_forever, daemon=True)

@@ -1,50 +1,27 @@
 """Field masks, a first-class part of the Places API (New) protocol.
 
 Every response field must be requested through the ``X-Goog-FieldMask``
-header, and billing follows the fields you ask for. Pass a ``FieldMask`` (or
-any iterable of path strings) as the ``fields`` argument of search and
-details and autocomplete calls. When ``fields`` is omitted, the search
-and details calls use curated defaults. Autocomplete has no curated
-default, so the API default field set governs an autocomplete call
-that passes no ``fields``. A mask is judged again when it is used in
-a call, whatever its size at construction. The core refuses a mask
-holding more than 100 paths, and a mask whose joined header value
-runs past 4096 bytes, at call time.
+header, and billing follows the highest SKU tier among the fields you ask
+for. Pass a ``FieldMask`` (or any iterable of path strings) as ``fields``
+to search, details, and autocomplete calls.
 
-Billing note: the curated defaults include fields from the Enterprise
-billing tier (among them rating, userRatingCount, priceLevel and, on
-Place Details, the phone numbers, websiteUri and regularOpeningHours),
-so a default search call is billed at that tier. Place Details is the
-exception: its default mask requests every modelled field, including
-currentOpeningHours from the Enterprise plus Atmosphere tier, because
-the method promises full details. The search defaults are a curated
-subset; modelled attributes beyond them (among them addressComponents,
-plusCode, viewport, postalAddress and currentOpeningHours) are only
-populated when a caller requests them through ``fields``. Pass a
-narrower ``fields`` set to control billing. The mask also decides
-what can be populated at all. An attribute outside the mask reads
-as not returned on the result, in the sense the models
-documentation defines, whether or not the API holds a value for it.
-
-Construction of a mask is computed in the Rust core since
-Round 54. This module reads the caller supplied values through
-the same guarded reads as before, converts the checked paths
-into plain data, and lets the core grammar, the duplicate
-dropping and the set ordering decide over those values, so the
-class keeps its signature and its ConfigError discipline and no
-caller code changes. The header value stays a join over the
-stored paths in this module, so it keeps returning the objects
-the old property returned. One boundary travels with the
-delegation. Where a caller supplied operation returns a wrong
-answer instead of raising, the construction follows the values
-as sent to the core rather than the answer the operation gave.
+Cost-safe defaults: when ``fields`` is omitted on ``text_search``,
+``nearby_search``, or ``place_details``, placekit sends an IDs-Only mask
+(``places.id,places.name,nextPageToken`` for text search,
+``places.id,places.name`` for nearby search, and ``id,name`` for place
+details) so omitting ``fields`` never triggers unexpected Enterprise or
+Atmosphere billing. Use the named tier presets (for example
+``FieldMask.details_pro()``, ``FieldMask.details_enterprise()``,
+``FieldMask.search_enterprise()``) or build an explicit ``FieldMask``
+when you want richer fields, and inspect cost impact locally with
+``mask_tier(fields)`` or ``mask.billing_tier``.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Iterable, Tuple, Union
+from typing import Any, Iterable, Optional, Tuple, Union
 
 from . import _placekit
 from ._guarded import (
@@ -54,8 +31,56 @@ from ._guarded import (
 )
 from .exceptions import ConfigError
 
-#: Default paths requested by text_search when no fields are given.
+#: Default paths requested by text_search when no fields are given (IDs Only).
 TEXT_SEARCH_FIELDS: Tuple[str, ...] = (
+    "places.id",
+    "places.name",
+    "nextPageToken",
+)
+
+#: Default paths requested by nearby_search when no fields are given.
+NEARBY_SEARCH_FIELDS: Tuple[str, ...] = (
+    "places.id",
+    "places.name",
+)
+
+#: Default paths requested by place_details when no fields are given (IDs Only).
+PLACE_DETAILS_FIELDS: Tuple[str, ...] = (
+    "id",
+    "name",
+)
+
+#: IDs Only search paths.
+SEARCH_IDS_ONLY_FIELDS: Tuple[str, ...] = TEXT_SEARCH_FIELDS
+
+#: Essentials search paths (identity + address and location; note search
+#: endpoints bill address and location under the Pro SKU).
+SEARCH_ESSENTIALS_FIELDS: Tuple[str, ...] = (
+    "places.id",
+    "places.name",
+    "places.formattedAddress",
+    "places.location",
+    "places.types",
+    "places.viewport",
+    "nextPageToken",
+)
+
+#: Pro tier search paths.
+SEARCH_PRO_FIELDS: Tuple[str, ...] = (
+    "places.id",
+    "places.name",
+    "places.displayName",
+    "places.formattedAddress",
+    "places.location",
+    "places.types",
+    "places.primaryType",
+    "places.businessStatus",
+    "places.photos",
+    "nextPageToken",
+)
+
+#: Enterprise tier search paths (adds rating, user rating count, price level).
+SEARCH_ENTERPRISE_FIELDS: Tuple[str, ...] = (
     "places.id",
     "places.name",
     "places.displayName",
@@ -71,8 +96,8 @@ TEXT_SEARCH_FIELDS: Tuple[str, ...] = (
     "nextPageToken",
 )
 
-#: Default paths requested by nearby_search when no fields are given.
-NEARBY_SEARCH_FIELDS: Tuple[str, ...] = (
+#: Enterprise + Atmosphere tier search paths.
+SEARCH_ATMOSPHERE_FIELDS: Tuple[str, ...] = (
     "places.id",
     "places.name",
     "places.displayName",
@@ -85,13 +110,115 @@ NEARBY_SEARCH_FIELDS: Tuple[str, ...] = (
     "places.priceLevel",
     "places.businessStatus",
     "places.photos",
+    "places.reviews",
+    "places.editorialSummary",
+    "places.outdoorSeating",
+    "places.reservable",
+    "nextPageToken",
 )
 
-#: Default paths requested by place_details when no fields are given.
-#: This is every field the models carry, because the method promises
-#: full details; anything less would leave modelled attributes
-#: permanently empty with no signal that they were never requested.
-PLACE_DETAILS_FIELDS: Tuple[str, ...] = (
+#: IDs Only Place Details paths.
+DETAILS_IDS_ONLY_FIELDS: Tuple[str, ...] = PLACE_DETAILS_FIELDS
+
+#: Essentials Place Details paths (identity + structured address/geometry).
+DETAILS_ESSENTIALS_FIELDS: Tuple[str, ...] = (
+    "id",
+    "name",
+    "formattedAddress",
+    "shortFormattedAddress",
+    "location",
+    "types",
+    "addressComponents",
+    "adrFormatAddress",
+    "plusCode",
+    "postalAddress",
+    "viewport",
+    "addressDescriptor",
+)
+
+#: Pro Place Details paths.
+DETAILS_PRO_FIELDS: Tuple[str, ...] = (
+    "id",
+    "name",
+    "displayName",
+    "formattedAddress",
+    "shortFormattedAddress",
+    "location",
+    "types",
+    "primaryType",
+    "primaryTypeDisplayName",
+    "businessStatus",
+    "photos",
+    "googleMapsUri",
+    "googleMapsLinks",
+    "googleMapsTypeLabel",
+    "iconMaskBaseUri",
+    "iconBackgroundColor",
+    "openingDate",
+    "utcOffsetMinutes",
+    "timeZone",
+    "pureServiceAreaBusiness",
+    "movedPlace",
+    "movedPlaceId",
+    "addressComponents",
+    "adrFormatAddress",
+    "plusCode",
+    "postalAddress",
+    "viewport",
+    "attributions",
+    "consumerAlert",
+    "accessibilityOptions",
+    "addressDescriptor",
+)
+
+#: Enterprise Place Details paths.
+DETAILS_ENTERPRISE_FIELDS: Tuple[str, ...] = (
+    "id",
+    "name",
+    "displayName",
+    "formattedAddress",
+    "shortFormattedAddress",
+    "location",
+    "rating",
+    "userRatingCount",
+    "types",
+    "primaryType",
+    "primaryTypeDisplayName",
+    "priceLevel",
+    "priceRange",
+    "businessStatus",
+    "photos",
+    "nationalPhoneNumber",
+    "internationalPhoneNumber",
+    "websiteUri",
+    "googleMapsUri",
+    "googleMapsLinks",
+    "googleMapsTypeLabel",
+    "regularOpeningHours",
+    "currentOpeningHours",
+    "currentSecondaryOpeningHours",
+    "regularSecondaryOpeningHours",
+    "addressComponents",
+    "adrFormatAddress",
+    "plusCode",
+    "postalAddress",
+    "viewport",
+    "attributions",
+    "iconMaskBaseUri",
+    "iconBackgroundColor",
+    "openingDate",
+    "utcOffsetMinutes",
+    "timeZone",
+    "pureServiceAreaBusiness",
+    "movedPlace",
+    "movedPlaceId",
+    "consumerAlert",
+    "accessibilityOptions",
+    "addressDescriptor",
+)
+
+#: Enterprise + Atmosphere Place Details paths (all modelled fields).
+DETAILS_ATMOSPHERE_FIELDS: Tuple[str, ...] = (
     "id",
     "name",
     "displayName",
@@ -174,15 +301,7 @@ _SEGMENT = re.compile(r"[A-Za-z][A-Za-z0-9]+")
 
 
 def _set_sort_key(value: Any) -> tuple[int, str]:
-    """A sort key for set members that cannot raise.
-
-    String members sort among themselves exactly as a plain
-    sort orders them, so a set of paths keeps its deterministic
-    header order. A member of any other type sorts after the
-    strings by its safe repr and is then refused by the
-    constructor as a ConfigError, instead of the comparison
-    itself escaping as a bare TypeError (Round 24, RT4).
-    """
+    """A sort key for set members that cannot raise."""
     if isinstance(value, str):
         return (0, value)
     return (1, _safe_repr(value))
@@ -195,22 +314,6 @@ class FieldMask:
     >>> mask = FieldMask("places.displayName", "places.rating")
     >>> mask.header_value
     'places.displayName,places.rating'
-
-    The mask is a frozen dataclass, so assigning to ``paths`` after
-    construction raises ``dataclasses.FrozenInstanceError``; build a
-    new mask instead of editing one (A23).
-
-    A mask carries at most ``MAX_MATERIALIZED_ITEMS`` paths, the
-    same ceiling ``FieldMask.of`` enforces on the iterables it
-    reads, so the two public doors into the type refuse the same
-    absurd sizes (Round 24 repair).
-
-    Construction is not the operative bound. When a mask is used
-    in a call, the core refuses a mask holding more than 100 paths
-    and a mask whose joined header value runs past 4096 bytes, so
-    a mask of a few hundred short paths constructs without
-    complaint and then fails at call time with a ``ConfigError``
-    naming the bound it crossed.
     """
 
     paths: Tuple[str, ...]
@@ -231,18 +334,6 @@ class FieldMask:
         pending: list[tuple[int, bytes]] = []
 
         def flush_pending() -> None:
-            # The verdicts of a run of plain string paths are
-            # decided in one core pass (audit A50-149). A plain
-            # string's own checks perform no caller visible
-            # operation (its reads cannot be overridden and its
-            # encoding is taken unbound), so deferring its
-            # verdict across later plain string paths is
-            # invisible to the caller. The flush therefore runs
-            # at the first member that is not a plain string,
-            # whose checks can be observed, and once after the
-            # loop, so a refusal still surfaces ahead of every
-            # observable read, exactly where the per path
-            # crossing used to raise it.
             if not pending:
                 return
             bad = _placekit.mask_first_invalid_path(
@@ -268,21 +359,6 @@ class FieldMask:
                 try:
                     _valid_path(path)
                 except Exception as exc:
-                    # The path check reads the member (strip,
-                    # membership, split), and a string subclass whose
-                    # read raises used to escape construction as a
-                    # bare builtin. The member is rendered safely, so
-                    # the refusal itself cannot be the escaping read
-                    # (Round 31, Caller Minor 3). The check now runs
-                    # as the caller side exercise of the construction
-                    # check, at the old site, so the raise still
-                    # surfaces here, and the verdict that decides
-                    # comes from the core over the value as sent
-                    # (Round 54). An exact string member skips the
-                    # exercise: its reads run on the string's own
-                    # buffer, no caller code can run inside them,
-                    # and the exercise's answer is discarded either
-                    # way, so the skip is invisible (audit A50-209).
                     raise ConfigError(
                         f"invalid field mask path: {_safe_repr(path)}",
                         context="FieldMask",
@@ -297,17 +373,6 @@ class FieldMask:
                 )
             encoded.append(data)
         flush_pending()
-        # A mask is a set of paths; duplicates are dropped keeping
-        # first seen order so the header is stable for a given input.
-        # The dedupe reads the members once more, hashing and
-        # comparing them, past the guarded path check above, and a
-        # member whose hash or equality raises used to escape here
-        # as a bare builtin (Round 34, red team Minor 1). The
-        # caller side pass below still performs those reads at
-        # this site so a raise still surfaces here, and the core
-        # picks the surviving members over the values as sent, so
-        # the tuple stored holds the caller's own first seen
-        # objects at the indices the core returns (Round 54).
         try:
             dict.fromkeys(paths)
         except Exception as exc:
@@ -326,30 +391,44 @@ class FieldMask:
         """The value sent in the X-Goog-FieldMask header."""
         return ",".join(self.paths)
 
+    @property
+    def billing_tier(self) -> str:
+        """The Google Places API (New) SKU billing tier for this mask."""
+        return mask_tier(self)
+
+    def with_fields(self, *paths: str) -> "FieldMask":
+        """Return a new FieldMask combining this mask with additional paths."""
+        if not paths:
+            return self
+        return FieldMask(*self.paths, *paths)
+
+    def without_fields(self, *paths: str) -> "FieldMask":
+        """Return a new FieldMask with the given paths removed."""
+        if not paths:
+            return self
+        for path in paths:
+            if not isinstance(path, str):
+                raise ConfigError(
+                    f"invalid field mask path: {_safe_repr(path)}",
+                    context="FieldMask",
+                )
+        drop = set(paths)
+        remaining = [p for p in self.paths if p not in drop]
+        if not remaining:
+            raise ConfigError(
+                "FieldMask requires at least one field path",
+                context="FieldMask",
+            )
+        return FieldMask(*remaining)
+
+    def __or__(self, other: object) -> "FieldMask":
+        if isinstance(other, FieldMask):
+            return FieldMask(*self.paths, *other.paths)
+        return NotImplemented
+
     @classmethod
     def of(cls, paths: "FieldMask | Iterable[str]") -> "FieldMask":
-        """Build a mask from any iterable of paths.
-
-        A FieldMask passes through unchanged, so a mask can be
-        rebuilt from itself the way the client methods already
-        accept one in the ``fields`` argument (Round 24, the one
-        genuine defect inside the composition finding).
-
-        A single string is not an iterable of paths for this purpose;
-        it is rejected rather than shredded into one-character paths.
-        Sets are sorted first so the header order is deterministic.
-
-        The iterable is materialised under the universal ceiling
-        (``MAX_MATERIALIZED_ITEMS``), and anything it raises while
-        being read surfaces as a ConfigError with the original
-        exception chained, so a hostile or endless iterable fails
-        the way every other local misuse fails (R20-F01 and F10).
-
-        The mask this returns is still subject to the call time
-        bounds the class docstring names, at most 100 paths and a
-        4096 byte header, which the core enforces when the mask
-        is sent.
-        """
+        """Build a mask from any iterable of paths."""
         if isinstance(paths, FieldMask):
             return paths
         if isinstance(paths, (str, bytes)):
@@ -364,26 +443,12 @@ class FieldMask:
                 "field paths", paths, MAX_MATERIALIZED_ITEMS
             )
         except ConfigError as exc:
-            # A mask construction failure carries the mask as its
-            # context (Round 25, Minor 4), set here rather than in
-            # the shared materialiser, whose other callers are
-            # client parameters the client annotates itself.
             if exc.context is None:
                 exc.context = "FieldMask"
             raise
         if from_set:
             try:
                 keys = [_set_sort_key(item) for item in items]
-                # The sort key itself reads no member past its
-                # type, but comparing the keys of two string
-                # members reads the members themselves, and a
-                # member whose comparison raises used to escape
-                # here as a bare builtin (Round 34, red team
-                # Minor 1). The caller side pass below still
-                # performs those comparisons at this site, over
-                # the keys the old sort computed, so a raise still
-                # surfaces here, and the core then fixes the
-                # order over the values as sent (Round 54).
                 sorted(range(len(items)), key=keys.__getitem__)
             except Exception as exc:
                 raise ConfigError(
@@ -399,33 +464,92 @@ class FieldMask:
 
     @classmethod
     def text_search(cls) -> "FieldMask":
-        """The curated Text Search default mask."""
-        if cls is FieldMask:
-            return _curated_default("text_search", TEXT_SEARCH_FIELDS)
-        return cls(*TEXT_SEARCH_FIELDS)
+        """The default Text Search mask (IDs Only)."""
+        return cls.search_ids_only() if cls is FieldMask else cls(*TEXT_SEARCH_FIELDS)
 
     @classmethod
     def nearby_search(cls) -> "FieldMask":
-        """The curated Nearby Search default mask."""
+        """The default Nearby Search mask."""
         if cls is FieldMask:
             return _curated_default("nearby_search", NEARBY_SEARCH_FIELDS)
         return cls(*NEARBY_SEARCH_FIELDS)
 
     @classmethod
     def place_details(cls) -> "FieldMask":
-        """The curated Place Details default mask."""
+        """The default Place Details mask (IDs Only)."""
+        return cls.details_ids_only() if cls is FieldMask else cls(*PLACE_DETAILS_FIELDS)
+
+    @classmethod
+    def search_ids_only(cls) -> "FieldMask":
+        """Text Search IDs Only preset."""
         if cls is FieldMask:
-            return _curated_default("place_details", PLACE_DETAILS_FIELDS)
-        return cls(*PLACE_DETAILS_FIELDS)
+            return _curated_default("search_ids_only", SEARCH_IDS_ONLY_FIELDS)
+        return cls(*SEARCH_IDS_ONLY_FIELDS)
+
+    @classmethod
+    def search_essentials(cls) -> "FieldMask":
+        """Search Essentials preset (identity + address/location)."""
+        if cls is FieldMask:
+            return _curated_default("search_essentials", SEARCH_ESSENTIALS_FIELDS)
+        return cls(*SEARCH_ESSENTIALS_FIELDS)
+
+    @classmethod
+    def search_pro(cls) -> "FieldMask":
+        """Search Pro tier preset."""
+        if cls is FieldMask:
+            return _curated_default("search_pro", SEARCH_PRO_FIELDS)
+        return cls(*SEARCH_PRO_FIELDS)
+
+    @classmethod
+    def search_enterprise(cls) -> "FieldMask":
+        """Search Enterprise tier preset."""
+        if cls is FieldMask:
+            return _curated_default("search_enterprise", SEARCH_ENTERPRISE_FIELDS)
+        return cls(*SEARCH_ENTERPRISE_FIELDS)
+
+    @classmethod
+    def search_atmosphere(cls) -> "FieldMask":
+        """Search Enterprise + Atmosphere tier preset."""
+        if cls is FieldMask:
+            return _curated_default("search_atmosphere", SEARCH_ATMOSPHERE_FIELDS)
+        return cls(*SEARCH_ATMOSPHERE_FIELDS)
+
+    @classmethod
+    def details_ids_only(cls) -> "FieldMask":
+        """Place Details IDs Only preset."""
+        if cls is FieldMask:
+            return _curated_default("details_ids_only", DETAILS_IDS_ONLY_FIELDS)
+        return cls(*DETAILS_IDS_ONLY_FIELDS)
+
+    @classmethod
+    def details_essentials(cls) -> "FieldMask":
+        """Place Details Essentials preset."""
+        if cls is FieldMask:
+            return _curated_default("details_essentials", DETAILS_ESSENTIALS_FIELDS)
+        return cls(*DETAILS_ESSENTIALS_FIELDS)
+
+    @classmethod
+    def details_pro(cls) -> "FieldMask":
+        """Place Details Pro tier preset."""
+        if cls is FieldMask:
+            return _curated_default("details_pro", DETAILS_PRO_FIELDS)
+        return cls(*DETAILS_PRO_FIELDS)
+
+    @classmethod
+    def details_enterprise(cls) -> "FieldMask":
+        """Place Details Enterprise tier preset."""
+        if cls is FieldMask:
+            return _curated_default("details_enterprise", DETAILS_ENTERPRISE_FIELDS)
+        return cls(*DETAILS_ENTERPRISE_FIELDS)
+
+    @classmethod
+    def details_atmosphere(cls) -> "FieldMask":
+        """Place Details Enterprise + Atmosphere tier preset (all modelled fields)."""
+        if cls is FieldMask:
+            return _curated_default("details_atmosphere", DETAILS_ATMOSPHERE_FIELDS)
+        return cls(*DETAILS_ATMOSPHERE_FIELDS)
 
 
-#: The curated default masks, built once each. A mask is a
-#: frozen dataclass over a tuple of paths, so a standing
-#: instance is safe to share, and the core keeps its own
-#: defaults the same way (audit A50-038). A caller who asks
-#: for the same default on every request otherwise repays
-#: the full construction, crossings included, every time
-#: (audit A50-148).
 _CURATED_DEFAULTS: dict[str, "FieldMask"] = {}
 
 
@@ -442,56 +566,19 @@ FieldsLike = Union[FieldMask, Iterable[str], None]
 
 
 def _encode_path(path: str) -> bytes:
-    """The byte form of one path for the core crossing.
-
-    The core works on byte strings, and the surrogatepass codec
-    carries a lone surrogate in a caller string across exactly,
-    the crossing Round 53 settled for component texts. The
-    unbound ``str.encode`` reads the string's own buffer, so the
-    conversion performs no call on the caller's object, and a
-    subclass that overrides ``encode`` can neither raise nor lie
-    at a site the pre port code never called (Round 54).
-    """
+    """The byte form of one path for the core crossing."""
     return str.encode(path, "utf-8", "surrogatepass")
 
 
 def _valid_path(path: str) -> bool:
-    """Whether one path matches the wire grammar: dot separated
-    camelCase segments, no empty segments, whitespace, commas or
-    wildcards. Semantic errors (snake_case names, stray punctuation)
-    fail here, locally, instead of at the API.
-
-    Since Round 54 this function is the caller side exercise of
-    the construction check. The constructor runs it at the old
-    site for every member whose type is not exactly str, so a
-    member whose own reads raise surfaces the raise exactly
-    where it always did, and its answer is no longer the
-    verdict. An exact string member skips the exercise, since
-    its reads run on the string's own buffer and no caller code
-    can run inside them (audit A50-209). The verdict comes from
-    the core over the value as sent, which the module docstring
-    states as the delegation boundary.
-    """
+    """Whether one path matches the wire grammar."""
     if not path or path.strip() != path or "," in path:
         return False
     return all(_SEGMENT.fullmatch(segment) for segment in path.split("."))
 
 
 def _mask_paths(mask: FieldMask) -> list[str]:
-    """The paths of a mask instance, read defensively.
-
-    A mask is a frozen dataclass, but a caller can fabricate
-    one past its constructor, so the state an instance carries
-    is not trusted here. A mask missing its paths is refused
-    as a ConfigError instead of escaping as a bare
-    AttributeError, and every member is revalidated as a
-    string at this layer, so a fabricated mask carrying a non
-    string member is refused before any native call, whose
-    conversion would otherwise refuse the member with a bare
-    TypeError outside every wrap the client provides (Round
-    31, Caller Minor 3 and red team Minor 1). An ordinary mask
-    reads exactly as it did before.
-    """
+    """The paths of a mask instance, read defensively."""
     try:
         paths = mask.paths
     except Exception as exc:
@@ -537,12 +624,64 @@ def normalize_fields(fields: FieldsLike) -> list[str] | None:
     return list(FieldMask.of(fields).paths)
 
 
+def mask_tier(
+    fields: FieldsLike, *, endpoint: Optional[str] = None
+) -> str:
+    """Return the Google Places API (New) billing SKU tier for ``fields``.
+
+    Returns one of ``"ids_only"``, ``"essentials"``, ``"pro"``,
+    ``"enterprise"``, ``"enterprise_atmosphere"``, or ``"unknown"``.
+    When ``fields`` is ``None`` and ``endpoint`` is specified, returns the
+    tier of that endpoint's default mask (for ``autocomplete``, ``"essentials"``
+    for the default field set).
+    """
+    if endpoint is not None and not isinstance(endpoint, str):
+        raise ConfigError(
+            f"endpoint must be a string, got {_safe_repr(endpoint)}",
+            context="mask_tier",
+        )
+    if fields is None:
+        if endpoint is None or endpoint == "place_details":
+            paths = list(PLACE_DETAILS_FIELDS)
+        elif endpoint == "text_search":
+            paths = list(TEXT_SEARCH_FIELDS)
+        elif endpoint == "nearby_search":
+            paths = list(NEARBY_SEARCH_FIELDS)
+        elif endpoint == "autocomplete":
+            return "essentials"
+        else:
+            raise ConfigError(
+                f"unknown endpoint for mask_tier: {_safe_repr(endpoint)}",
+                context="mask_tier",
+            )
+    else:
+        normalized = normalize_fields(fields)
+        assert normalized is not None
+        paths = normalized
+    encoded = [_encode_path(p) for p in paths]
+    try:
+        return _placekit.mask_tier(encoded, endpoint)
+    except ValueError as exc:
+        raise ConfigError(str(exc), context="mask_tier") from exc
+
+
 __all__ = [
+    "DETAILS_ATMOSPHERE_FIELDS",
+    "DETAILS_ENTERPRISE_FIELDS",
+    "DETAILS_ESSENTIALS_FIELDS",
+    "DETAILS_IDS_ONLY_FIELDS",
+    "DETAILS_PRO_FIELDS",
     "MAX_MATERIALIZED_ITEMS",
     "NEARBY_SEARCH_FIELDS",
     "PLACE_DETAILS_FIELDS",
+    "SEARCH_ATMOSPHERE_FIELDS",
+    "SEARCH_ENTERPRISE_FIELDS",
+    "SEARCH_ESSENTIALS_FIELDS",
+    "SEARCH_IDS_ONLY_FIELDS",
+    "SEARCH_PRO_FIELDS",
     "TEXT_SEARCH_FIELDS",
     "FieldMask",
     "FieldsLike",
+    "mask_tier",
     "normalize_fields",
 ]

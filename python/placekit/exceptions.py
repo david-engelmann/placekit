@@ -94,6 +94,7 @@ class PlacesError(Exception):
         retryable: bool = False,
         retry_after: Optional[float] = None,
         server_message: Optional[str] = None,
+        request_id: Optional[str] = None,
         context: Optional[str] = None,
     ) -> None:
         super().__init__(message)
@@ -206,6 +207,9 @@ class PlacesError(Exception):
         #: attribute keeps the classified rendering, so this
         #: changes no existing text.
         self.server_message = server_message
+        #: Server-supplied request identifier (``x-goog-request-id`` or
+        #: ``x-guploader-uploadid``) when present on the HTTP response.
+        self.request_id = request_id
         #: Which call failed, as an operation name plus its identifying
         #: argument where one exists (for example ``place_details
         #: place_id=...``), set by the client methods. Never a URL, so
@@ -387,6 +391,7 @@ def raise_translated(exc: BaseException, context: Optional[str] = None) -> NoRet
         retryable=getattr(exc, "retryable", False),
         retry_after=getattr(exc, "retry_after", None),
         server_message=getattr(exc, "server_message", None),
+        request_id=getattr(exc, "request_id", None),
         context=context,
     ) from None
 

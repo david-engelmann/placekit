@@ -937,9 +937,19 @@ class _ShortTupleInner:
     def place_photo(self, name, width, height, skip_http_redirect):
         return ("bytes", b"x", "image/jpeg")
 
+    def place_photo_with_meta(
+        self, name, width, height, skip_http_redirect, timeout=None
+    ):
+        return ("bytes", b"x", "image/jpeg")
+
 
 class _ShortTupleAsyncInner:
     def place_photo_async(self, name, width, height, skip_http_redirect):
+        return None
+
+    def place_photo_with_meta_async(
+        self, name, width, height, skip_http_redirect, timeout=None
+    ):
         return None
 
 
@@ -1023,12 +1033,18 @@ class _ShortPayloadInner:
     def text_search(self, body, fields_list):
         return ({}, "{}")
 
+    def text_search_with_meta(self, body, fields_list, timeout=None):
+        return ({}, "{}")
+
 
 class _NonePayloadInner:
     """A native stand-in whose JSON result is not a tuple at
     all (audit A50-243)."""
 
     def text_search(self, body, fields_list):
+        return None
+
+    def text_search_with_meta(self, body, fields_list, timeout=None):
         return None
 
 
@@ -1039,9 +1055,15 @@ class _DictPayloadInner:
     def text_search(self, body, fields_list):
         return {"typed": {}, "body": "{}"}
 
+    def text_search_with_meta(self, body, fields_list, timeout=None):
+        return {"typed": {}, "body": "{}"}
+
 
 class _ShortPayloadAsyncInner:
     def text_search_async(self, body, fields_list):
+        return None
+
+    def text_search_with_meta_async(self, body, fields_list, timeout=None):
         return None
 
 

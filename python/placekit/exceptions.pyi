@@ -33,6 +33,7 @@ class PlacesError(Exception):
     retryable: bool
     retry_after: Optional[float]
     server_message: Optional[str]
+    request_id: Optional[str]
     context: Optional[str]
     def __init__(
         self,
@@ -50,6 +51,7 @@ class PlacesError(Exception):
         retryable: bool = ...,
         retry_after: Optional[float] = ...,
         server_message: Optional[str] = ...,
+        request_id: Optional[str] = ...,
         context: Optional[str] = ...,
     ) -> None: ...
     def __str__(self) -> str: ...

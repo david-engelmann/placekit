@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from offline_stub import serve
 
-from placekit import Client, address
+from placekit import Client, FieldMask, address
 
 
 def main():
@@ -22,7 +22,9 @@ def main():
     try:
         client = Client("recorded-offline", base_url=base_url)
         result = client.text_search("cafes in Sydney")
-        place = client.place_details(result.places[0])
+        place = client.place_details(
+            result.places[0], fields=FieldMask.details_enterprise()
+        )
         city = address.resolve_city(place)
         print("city", city.value, city.carrier, city.confidence)
         print("country", address.country_code(place))
