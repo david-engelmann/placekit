@@ -542,9 +542,9 @@ def _model_child(
     nothing.
 
     The single-child counterpart of ``_model_elements``: every
-    optional child model in a payload decodes through here, so the
-    guard and the raw selection live in one seat instead of being
-    written out at every field. The value already read from the
+    optional child model in the Place payload decodes through
+    here, so the guard and the raw selection live in one seat
+    instead of being written out at every field. The value already read from the
     payload is asked through the truthiness guard, and only a
     truthy value reaches the child's ``from_api`` with its raw
     subtree, so a missing or empty child decodes to None exactly
