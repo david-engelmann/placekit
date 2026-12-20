@@ -535,6 +535,28 @@ def _model_elements(
     return decoded
 
 
+def _model_child(
+    value: Any, model: str, key: str, raw: Any, decode: Any
+) -> Any:
+    """Decode one optional child payload, or None when it carries
+    nothing.
+
+    The single-child counterpart of ``_model_elements``: every
+    optional child model in the Place payload decodes through
+    here, so the guard and the raw selection live in one seat
+    instead of being written out at every field. The value already read from the
+    payload is asked through the truthiness guard, and only a
+    truthy value reaches the child's ``from_api`` with its raw
+    subtree, so a missing or empty child decodes to None exactly
+    as the inline form wrote it (audit A50-086). ``decode`` is the
+    child class's ``from_api``, called with the value and its raw
+    source under the same key.
+    """
+    if _truthy(value, model, key):
+        return decode(value, _raw_subtree(raw, key, value, model))
+    return None
+
+
 #: The deepest container nesting a ``from_api`` payload may carry.
 #: Past it the payload is refused with a DecodeError before any
 #: decoding runs, so deep nesting can no longer kill decoding with
@@ -2321,11 +2343,9 @@ class Place:
         return cls(
             id=place_id,
             name=name_value,
-            display_name=LocalizedText.from_api(
-                display, _raw_subtree(raw, "displayName", display, "Place")
-            )
-            if _truthy(display, "Place", "displayName")
-            else None,
+            display_name=_model_child(
+                display, "Place", "displayName", raw, LocalizedText.from_api
+            ),
             formatted_address=_as_str(
                 _read(data, "formattedAddress", "Place"), "Place", "formattedAddress"
             ),
@@ -2334,11 +2354,9 @@ class Place:
                 "Place",
                 "shortFormattedAddress",
             ),
-            location=LatLng.from_api(
-                location, _raw_subtree(raw, "location", location, "Place")
-            )
-            if _truthy(location, "Place", "location")
-            else None,
+            location=_model_child(
+                location, "Place", "location", raw, LatLng.from_api
+            ),
             types=_str_list(_read_or(data, "types", [], "Place"), "Place", "types"),
             primary_type=_as_str(
                 _read(data, "primaryType", "Place"), "Place", "primaryType"
@@ -2377,18 +2395,15 @@ class Place:
             google_maps_uri=_as_str(
                 _read(data, "googleMapsUri", "Place"), "Place", "googleMapsUri"
             ),
-            opening_hours=OpeningHours.from_api(
-                hours, _raw_subtree(raw, "regularOpeningHours", hours, "Place")
-            )
-            if _truthy(hours, "Place", "regularOpeningHours")
-            else None,
-            current_opening_hours=(
-                OpeningHours.from_api(
-                    current_hours,
-                    _raw_subtree(raw, "currentOpeningHours", current_hours, "Place"),
-                )
-                if _truthy(current_hours, "Place", "currentOpeningHours")
-                else None
+            opening_hours=_model_child(
+                hours, "Place", "regularOpeningHours", raw, OpeningHours.from_api
+            ),
+            current_opening_hours=_model_child(
+                current_hours,
+                "Place",
+                "currentOpeningHours",
+                raw,
+                OpeningHours.from_api,
             ),
             current_secondary_opening_hours=_model_elements(
                 _read_or(data, "currentSecondaryOpeningHours", [], "Place"),
@@ -2411,46 +2426,34 @@ class Place:
                 raw,
                 AddressComponent.from_api,
             ),
-            plus_code=PlusCode.from_api(
-                plus_code, _raw_subtree(raw, "plusCode", plus_code, "Place")
-            )
-            if _truthy(plus_code, "Place", "plusCode")
-            else None,
-            viewport=Viewport.from_api(
-                viewport, _raw_subtree(raw, "viewport", viewport, "Place")
-            )
-            if _truthy(viewport, "Place", "viewport")
-            else None,
-            postal_address=PostalAddress.from_api(
-                postal, _raw_subtree(raw, "postalAddress", postal, "Place")
-            )
-            if _truthy(postal, "Place", "postalAddress")
-            else None,
+            plus_code=_model_child(
+                plus_code, "Place", "plusCode", raw, PlusCode.from_api
+            ),
+            viewport=_model_child(
+                viewport, "Place", "viewport", raw, Viewport.from_api
+            ),
+            postal_address=_model_child(
+                postal, "Place", "postalAddress", raw, PostalAddress.from_api
+            ),
             adr_format_address=_as_str(
                 _read(data, "adrFormatAddress", "Place"), "Place", "adrFormatAddress"
             ),
-            primary_type_display_name=(
-                LocalizedText.from_api(
-                    type_display,
-                    _raw_subtree(raw, "primaryTypeDisplayName", type_display, "Place"),
-                )
-                if _truthy(type_display, "Place", "primaryTypeDisplayName")
-                else None
+            primary_type_display_name=_model_child(
+                type_display,
+                "Place",
+                "primaryTypeDisplayName",
+                raw,
+                LocalizedText.from_api,
             ),
-            google_maps_type_label=(
-                LocalizedText.from_api(
-                    type_label,
-                    _raw_subtree(raw, "googleMapsTypeLabel", type_label, "Place"),
-                )
-                if _truthy(type_label, "Place", "googleMapsTypeLabel")
-                else None
+            google_maps_type_label=_model_child(
+                type_label,
+                "Place",
+                "googleMapsTypeLabel",
+                raw,
+                LocalizedText.from_api,
             ),
-            editorial_summary=(
-                LocalizedText.from_api(
-                    summary, _raw_subtree(raw, "editorialSummary", summary, "Place")
-                )
-                if _truthy(summary, "Place", "editorialSummary")
-                else None
+            editorial_summary=_model_child(
+                summary, "Place", "editorialSummary", raw, LocalizedText.from_api
             ),
             icon_mask_base_uri=_as_str(
                 _read(data, "iconMaskBaseUri", "Place"), "Place", "iconMaskBaseUri"
@@ -2460,11 +2463,9 @@ class Place:
                 "Place",
                 "iconBackgroundColor",
             ),
-            opening_date=Date.from_api(
-                opening, _raw_subtree(raw, "openingDate", opening, "Place")
-            )
-            if _truthy(opening, "Place", "openingDate")
-            else None,
+            opening_date=_model_child(
+                opening, "Place", "openingDate", raw, Date.from_api
+            ),
             utc_offset_minutes=_optional_int(
                 _read(data, "utcOffsetMinutes", "Place"), "Place", "utcOffsetMinutes"
             ),
@@ -2575,78 +2576,54 @@ class Place:
                 "Place",
                 "goodForWatchingSports",
             ),
-            payment_options=(
-                PaymentOptions.from_api(
-                    payment, _raw_subtree(raw, "paymentOptions", payment, "Place")
-                )
-                if _truthy(payment, "Place", "paymentOptions")
-                else None
+            payment_options=_model_child(
+                payment, "Place", "paymentOptions", raw, PaymentOptions.from_api
             ),
-            parking_options=(
-                ParkingOptions.from_api(
-                    parking, _raw_subtree(raw, "parkingOptions", parking, "Place")
-                )
-                if _truthy(parking, "Place", "parkingOptions")
-                else None
+            parking_options=_model_child(
+                parking, "Place", "parkingOptions", raw, ParkingOptions.from_api
             ),
-            accessibility_options=(
-                AccessibilityOptions.from_api(
-                    accessibility,
-                    _raw_subtree(raw, "accessibilityOptions", accessibility, "Place"),
-                )
-                if _truthy(accessibility, "Place", "accessibilityOptions")
-                else None
+            accessibility_options=_model_child(
+                accessibility,
+                "Place",
+                "accessibilityOptions",
+                raw,
+                AccessibilityOptions.from_api,
             ),
-            time_zone=TimeZone.from_api(
-                time_zone, _raw_subtree(raw, "timeZone", time_zone, "Place")
-            )
-            if _truthy(time_zone, "Place", "timeZone")
-            else None,
-            generative_summary=(
-                GenerativeSummary.from_api(
-                    generative,
-                    _raw_subtree(raw, "generativeSummary", generative, "Place"),
-                )
-                if _truthy(generative, "Place", "generativeSummary")
-                else None
+            time_zone=_model_child(
+                time_zone, "Place", "timeZone", raw, TimeZone.from_api
             ),
-            review_summary=(
-                ReviewSummary.from_api(
-                    review_summary,
-                    _raw_subtree(raw, "reviewSummary", review_summary, "Place"),
-                )
-                if _truthy(review_summary, "Place", "reviewSummary")
-                else None
+            generative_summary=_model_child(
+                generative,
+                "Place",
+                "generativeSummary",
+                raw,
+                GenerativeSummary.from_api,
             ),
-            consumer_alert=ConsumerAlert.from_api(
-                alert, _raw_subtree(raw, "consumerAlert", alert, "Place")
-            )
-            if _truthy(alert, "Place", "consumerAlert")
-            else None,
-            google_maps_links=(
-                GoogleMapsLinks.from_api(
-                    links, _raw_subtree(raw, "googleMapsLinks", links, "Place")
-                )
-                if _truthy(links, "Place", "googleMapsLinks")
-                else None
+            review_summary=_model_child(
+                review_summary,
+                "Place",
+                "reviewSummary",
+                raw,
+                ReviewSummary.from_api,
             ),
-            price_range=PriceRange.from_api(
-                price_range, _raw_subtree(raw, "priceRange", price_range, "Place")
-            )
-            if _truthy(price_range, "Place", "priceRange")
-            else None,
-            ev_charge_options=EvChargeOptions.from_api(
-                ev, _raw_subtree(raw, "evChargeOptions", ev, "Place")
-            )
-            if _truthy(ev, "Place", "evChargeOptions")
-            else None,
-            address_descriptor=(
-                AddressDescriptor.from_api(
-                    descriptor,
-                    _raw_subtree(raw, "addressDescriptor", descriptor, "Place"),
-                )
-                if _truthy(descriptor, "Place", "addressDescriptor")
-                else None
+            consumer_alert=_model_child(
+                alert, "Place", "consumerAlert", raw, ConsumerAlert.from_api
+            ),
+            google_maps_links=_model_child(
+                links, "Place", "googleMapsLinks", raw, GoogleMapsLinks.from_api
+            ),
+            price_range=_model_child(
+                price_range, "Place", "priceRange", raw, PriceRange.from_api
+            ),
+            ev_charge_options=_model_child(
+                ev, "Place", "evChargeOptions", raw, EvChargeOptions.from_api
+            ),
+            address_descriptor=_model_child(
+                descriptor,
+                "Place",
+                "addressDescriptor",
+                raw,
+                AddressDescriptor.from_api,
             ),
             raw=raw,
         )
