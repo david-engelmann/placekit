@@ -37,7 +37,7 @@ Changelog = "https://github.com/david-engelmann/placekit/blob/main/CHANGELOG.md"
 Documentation = "https://david-engelmann.github.io/placekit/"
 
 [project.optional-dependencies]
-dev = ["pytest==9.2.0", "mypy==2.4.1", "maturin==1.16.0", "tomli==2.5.0; python_version < \"3.11\""]
+dev = ["pytest==9.2.0", "mypy==2.5.0", "maturin==1.16.0", "tomli==2.5.0; python_version < \"3.11\""]
 
 [project.entry-points."pytest11"]
 placekit = "placekit.testing_fixtures"
